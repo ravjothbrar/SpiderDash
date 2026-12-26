@@ -1,6 +1,6 @@
 import { getCharacterDef } from '../data/characters';
 import { getIssueDef, ISSUES } from '../data/issues';
-import type { CharacterId, HudSnapshot } from '../types/game';
+import type { CharacterId, HudSnapshot, ObstacleKind } from '../types/game';
 import {
   CharacterEmblem,
   Iso8Icon,
@@ -9,6 +9,46 @@ import {
   StarIcon,
   VialIcon,
 } from './ComicIcons';
+
+const DEFEAT_REASON_MAP: Record<ObstacleKind | 'gap_fall' | 'fall' | 'stumble_ko', string> = {
+  barrier_high: 'CLIPPED OVERHEAD BARRICADE — SWIPE DOWN TO SLIDE!',
+  laser_beam: 'HIT LASER BEAM — SWIPE DOWN TO SLIDE!',
+  billboard: 'CLIPPED SIGNBOARD — SWIPE DOWN TO SLIDE!',
+  barrier_low: 'HIT LOW BARRICADE — SWIPE UP TO JUMP!',
+  ac_unit: 'HIT ROOFTOP AC UNIT — JUMP OR DODGE!',
+  vent_steam: 'BLASTED BY STEAM VENT — JUMP OR DODGE!',
+  block_full: 'AMBUSSED BY TROOPER — SWIPE DOWN TO SLIDE-KICK!',
+  turret_red: 'HIT BY TURRET — SLIDE-KICK OR ATTACK!',
+  turret_blue: 'SMASHED BY ARMORED TURRET — USE GAUNTLETS!',
+  drone_hover: 'CLIPPED HOVER-DRONE — SWIPE UP TO AERIAL KICK!',
+  portal_hazard: 'HIT RED PORTAL MINE — FLY THROUGH GLOWING RINGS!',
+  pumpkin_bomb: 'HIT BY PUMPKIN BOMB — COUNTER OR DODGE!',
+  spot_portal: 'HIT BY VOID PORTAL — COUNTER OR DODGE!',
+  tentacle_slam: 'STRUCK BY TENTACLE — DODGE OR COUNTER!',
+  laser_web_wall: 'HIT LASER WEB — DODGE OR COUNTER!',
+  gap_fall: 'FELL INTO THE CITY CANYON',
+  fall: 'FELL INTO THE CITY CANYON',
+  stumble_ko: 'KNOCKED OUT AFTER STUMBLE',
+};
+
+export function formatDefeatReason(reason?: string): string {
+  if (!reason) {
+    return '';
+  }
+  const trimmed = reason.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const key = trimmed.toLowerCase();
+  if (key in DEFEAT_REASON_MAP) {
+    return DEFEAT_REASON_MAP[key as keyof typeof DEFEAT_REASON_MAP];
+  }
+  const stripped = key.replace(/^(?:hit|clipped|struck_by|obstacle|ko)[_\s]+/, '');
+  if (stripped in DEFEAT_REASON_MAP) {
+    return DEFEAT_REASON_MAP[stripped as keyof typeof DEFEAT_REASON_MAP];
+  }
+  return trimmed.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+}
 
 interface RunSummaryModalProps {
   hud: HudSnapshot;
@@ -35,38 +75,33 @@ export function RunSummaryModal({
   const issue = hud.issueNumber > 0 ? getIssueDef(hud.issueNumber) : null;
   const hasNextIssue = isVictory && issue !== null && issue.number < ISSUES.length;
   const unlockedVillain = newlyUnlockedBossId ? getCharacterDef(newlyUnlockedBossId) : null;
+  const formattedReason = !isVictory ? formatDefeatReason(hud.defeatReason) : '';
 
   return (
-    <div className="sd-modal-backdrop" role="dialog" aria-modal="true" aria-label={isVictory ? 'Issue Complete' : 'Game Over'}>
-      <div className="sd-modal-card">
-        <div className="sd-modal-header" style={{ flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 6 }}>
+    <div
+      className="sd-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isVictory ? 'Issue Complete' : 'Game Over'}
+    >
+      <div className="sd-modal-card sd-summary-card">
+        <div className="sd-modal-header sd-summary-header">
           <span
-            className="comic-pill"
-            style={{
-              background: isVictory ? '#52e838' : '#e61e32',
-              color: isVictory ? '#111' : '#fff',
-              fontSize: '0.86rem',
-            }}
+            className={`comic-pill sd-summary-pill ${isVictory ? 'is-victory' : 'is-defeat'}`}
           >
             {issue ? `ISSUE ${issue.issueCode} • ${issue.title.toUpperCase()}` : 'UNLIMITED RUN'}
           </span>
           <h2
-            className="sd-modal-title"
-            style={{
-              fontSize: '2.6rem',
-              color: isVictory ? '#ffd926' : '#e61e32',
-            }}
+            className={`sd-modal-title sd-summary-title ${isVictory ? 'is-victory' : 'is-defeat'}`}
           >
             {isVictory ? 'VICTORY!' : 'KNOCKED OUT!'}
           </h2>
-          {!isVictory && hud.defeatReason && (
-            <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#4f4a66' }}>
-              {hud.defeatReason}
-            </div>
+          {formattedReason && (
+            <div className="sd-summary-reason">{formattedReason}</div>
           )}
 
           {issue && (
-            <div style={{ display: 'flex', gap: 8, marginTop: 4 }} aria-label={`Earned ${hud.starsEarned} stars`}>
+            <div className="sd-summary-stars" aria-label={`Earned ${hud.starsEarned} stars`}>
               {[1, 2, 3].map((n) => (
                 <StarIcon key={n} size={36} filled={hud.starsEarned >= n} />
               ))}
@@ -78,11 +113,9 @@ export function RunSummaryModal({
         {unlockedVillain && (
           <div className="sd-unlock-banner">
             <CharacterEmblem id={unlockedVillain.id} size={52} />
-            <div style={{ lineHeight: 1.15 }}>
-              <div className="comic-font" style={{ fontSize: '1.15rem', color: '#111' }}>
-                NEW PLAYABLE VILLAIN UNLOCKED!
-              </div>
-              <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#183b12' }}>
+            <div style={{ lineHeight: 1.2 }}>
+              <div className="sd-unlock-title">NEW PLAYABLE VILLAIN UNLOCKED!</div>
+              <div className="sd-unlock-sub">
                 {unlockedVillain.name} is now playable in Hangar!
               </div>
             </div>
@@ -90,61 +123,61 @@ export function RunSummaryModal({
         )}
 
         {/* Run Stats Grid */}
-        <div className="sd-stat-grid">
-          <div className="sd-stat-tile" style={{ background: hud.isNewBest ? '#fff3a1' : undefined }}>
-            <span className="sd-stat-label">
+        <div className="sd-stat-grid sd-summary-stats">
+          <div className={`sd-stat-tile ${hud.isNewBest ? 'is-new-best' : ''}`}>
+            <span className="sd-stat-label sd-summary-stat-label">
               SCORE {hud.isNewBest ? '• NEW BEST!' : ''}
             </span>
-            <span className="sd-stat-val">{Math.floor(hud.score).toLocaleString('en-US')}</span>
+            <span className="sd-stat-val sd-summary-stat-val">
+              {Math.floor(hud.score).toLocaleString('en-US')}
+            </span>
           </div>
           <div className="sd-stat-tile">
-            <span className="sd-stat-label">BEST</span>
-            <span className="sd-stat-val">{Math.floor(Math.max(hud.bestScore, hud.score)).toLocaleString('en-US')}</span>
+            <span className="sd-stat-label sd-summary-stat-label">BEST</span>
+            <span className="sd-stat-val sd-summary-stat-val">
+              {Math.floor(Math.max(hud.bestScore, hud.score)).toLocaleString('en-US')}
+            </span>
           </div>
           <div className="sd-stat-tile">
-            <span className="sd-stat-label">MAX COMBO</span>
-            <span className="sd-stat-val">{hud.maxCombo}×</span>
+            <span className="sd-stat-label sd-summary-stat-label">MAX COMBO</span>
+            <span className="sd-stat-val sd-summary-stat-val">{hud.maxCombo}×</span>
           </div>
           <div className="sd-stat-tile">
-            <span className="sd-stat-label">DISTANCE</span>
-            <span className="sd-stat-val">{Math.floor(hud.distance)}m</span>
+            <span className="sd-stat-label sd-summary-stat-label">DISTANCE</span>
+            <span className="sd-stat-val sd-summary-stat-val">
+              {Math.floor(hud.distance).toLocaleString('en-US')}m
+            </span>
           </div>
         </div>
 
         {/* Rewards Row */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 14,
-            padding: '8px 12px',
-            background: '#19162e',
-            color: '#fff',
-            border: '3px solid #111',
-            boxShadow: '3px 3px 0 #111',
-          }}
-        >
-          <span className="comic-font" style={{ fontSize: '0.9rem', color: '#ffd926' }}>
-            REWARDS:
+        <div className="sd-summary-rewards">
+          <span className="sd-summary-rewards-label">REWARDS:</span>
+          <span className="sd-summary-reward-item">
+            <VialIcon size={22} />+{Math.max(0, Math.floor(vialsEarned)).toLocaleString('en-US')}
           </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-comic)', fontSize: '1.15rem' }}>
-            <VialIcon size={22} />+{Math.max(0, Math.floor(vialsEarned))}
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-comic)', fontSize: '1.15rem', color: '#f7b2ff' }}>
-            <Iso8Icon size={18} />+{Math.max(0, Math.floor(iso8Earned))}
+          <span className="sd-summary-reward-item is-iso">
+            <Iso8Icon size={19} />+{Math.max(0, Math.floor(iso8Earned)).toLocaleString('en-US')}
           </span>
         </div>
 
         {/* Action Buttons */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div className="sd-summary-actions">
           {hasNextIssue ? (
-            <button type="button" className="comic-btn comic-btn-green" onClick={onNextIssue} style={{ gridColumn: 'span 2', fontSize: '1.25rem', padding: '12px' }}>
+            <button
+              type="button"
+              className="comic-btn comic-btn-green sd-summary-primary-btn"
+              onClick={onNextIssue}
+            >
               <PlayIcon size={18} />
               <span>NEXT ISSUE #{issue.number + 1}</span>
             </button>
           ) : (
-            <button type="button" className="comic-btn comic-btn-red" onClick={onRetry} style={{ gridColumn: 'span 2', fontSize: '1.25rem', padding: '12px' }}>
+            <button
+              type="button"
+              className="comic-btn comic-btn-red sd-summary-primary-btn"
+              onClick={onRetry}
+            >
               <RotateIcon size={18} />
               <span>RETRY</span>
             </button>
@@ -159,15 +192,13 @@ export function RunSummaryModal({
             type="button"
             className="comic-btn comic-btn-blue"
             onClick={onOpenHangar}
-            style={{ gridColumn: hasNextIssue ? undefined : 'span 1' }}
           >
             <span>HANGAR</span>
           </button>
           <button
             type="button"
-            className="comic-btn comic-btn-dark"
+            className={`comic-btn comic-btn-dark ${hasNextIssue ? 'sd-summary-span-full' : ''}`}
             onClick={onMenu}
-            style={{ gridColumn: hasNextIssue ? 'span 2' : 'span 1' }}
           >
             <span>MENU</span>
           </button>
@@ -176,3 +207,4 @@ export function RunSummaryModal({
     </div>
   );
 }
+

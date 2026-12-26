@@ -112,7 +112,8 @@ describe('PhysicsController', () => {
     const jumpEvents = phys.step(stepInput({ jump: true, holdActive: true }));
     expect(jumpEvents.some((e) => e.type === 'jump')).toBe(true);
     expect(phys.getState().isAirborne).toBe(true);
-    expect(phys.getState().vy).toBeGreaterThan(15);
+    expect(phys.getState().vy).toBeGreaterThan(12);
+    expect(phys.getState().vy).toBeLessThan(14.5);
 
     // Advance several ticks airborne, then fast-fall slam.
     for (let i = 0; i < 10; i++) {
@@ -206,7 +207,8 @@ describe('PhysicsController', () => {
     // Jumping during coyote window succeeds!
     const jumpEvts = coyotePhys.step(stepInput({ jump: true, segments: [gapSeg] }));
     expect(jumpEvts.some((e) => e.type === 'jump')).toBe(true);
-    expect(coyotePhys.getState().vy).toBeGreaterThan(15);
+    expect(coyotePhys.getState().vy).toBeGreaterThan(12);
+    expect(coyotePhys.getState().vy).toBeLessThan(14.5);
 
     // Not jumping -> falls to KO.
     const fallPhys = new PhysicsController();
@@ -464,5 +466,132 @@ describe('PhysicsController', () => {
     expect(dimChanges[0].dimension).toBe('earth65_watercolor');
     expect(phys.getState().dimension).toBe('earth65_watercolor');
     expect(phys.getState().runMode).toBe('free_fall');
+  });
+
+  it('produces a snappy realistic jump arc (~1.7-2.3m peak, ~0.48-0.65s airtime)', () => {
+    const phys = new PhysicsController();
+    let maxY = 0;
+    let ticks = 0;
+    phys.step(stepInput({ jump: true, holdActive: true }));
+    ticks++;
+    maxY = Math.max(maxY, phys.getState().y);
+    while (phys.getState().isAirborne && ticks < 120) {
+      phys.step(stepInput({ holdActive: true }));
+      ticks++;
+      maxY = Math.max(maxY, phys.getState().y);
+    }
+    const airtime = ticks * DT;
+    expect(maxY).toBeGreaterThanOrEqual(1.7);
+    expect(maxY).toBeLessThanOrEqual(2.3);
+    expect(airtime).toBeGreaterThanOrEqual(0.48);
+    expect(airtime).toBeLessThanOrEqual(0.65);
+  });
+
+  it('slides cleanly under barrier_high without damage and emits slide_clear', () => {
+    const phys = new PhysicsController();
+    const barrier = makeObstacle({
+      id: 91,
+      kind: 'barrier_high',
+      lane: 0,
+      z: 1.5,
+      y: 1.05,
+      height: 1.05,
+      depth: 0.85,
+      requiresSlide: true,
+      requiresAttack: false,
+      destructible: true,
+    });
+    const evts: PhysicsEvent[] = [];
+    for (let i = 0; i < 15; i++) {
+      evts.push(...phys.step(stepInput({ slide: i === 0, obstacles: [barrier], targetSpeed: 18 })));
+    }
+    expect(phys.getState().isKo).toBe(false);
+    expect(evts.some((e) => e.type === 'ko' || e.type === 'stumble')).toBe(false);
+    expect(evts.some((e) => e.type === 'near_miss' && e.reason === 'slide_clear')).toBe(true);
+  });
+
+  it('supports swipe-down slide-kick KOs on block_full and swipe-up aerial KOs on drone_hover', () => {
+    // 1) Slide-kick KO on ground trooper (block_full)
+    const physSlide = new PhysicsController();
+    const trooper = makeObstacle({
+      id: 92,
+      kind: 'block_full',
+      lane: 0,
+      z: 0.8,
+      y: 0,
+      height: 2.05,
+      destructible: true,
+      isSlideKickable: true,
+    });
+    const slideEvts: PhysicsEvent[] = [];
+    for (let i = 0; i < 8; i++) {
+      slideEvts.push(...physSlide.step(stepInput({ slide: i === 0, obstacles: [trooper], targetSpeed: 18 })));
+    }
+    expect(trooper.destroyed).toBe(true);
+    expect(physSlide.getState().isKo).toBe(false);
+    expect(slideEvts.some((e) => e.type === 'smash' && e.reason === 'slide_kick')).toBe(true);
+
+    // 2) Aerial jump KO on hover drone (drone_hover)
+    const physAir = new PhysicsController();
+    const drone = makeObstacle({
+      id: 93,
+      kind: 'drone_hover',
+      lane: 0,
+      z: 1.5,
+      y: 1.15,
+      height: 1.15,
+      destructible: true,
+      requiresAttack: true,
+      isAerialTarget: true,
+    });
+    const airEvts: PhysicsEvent[] = [];
+    for (let i = 0; i < 12; i++) {
+      airEvts.push(...physAir.step(stepInput({ jump: i === 0, holdActive: true, obstacles: [drone], targetSpeed: 18 })));
+    }
+    expect(drone.destroyed).toBe(true);
+    expect(physAir.getState().isKo).toBe(false);
+    expect(airEvts.some((e) => e.type === 'smash' && e.reason === 'aerial_kick')).toBe(true);
+  });
+
+  it('caps web-swing altitude, auto-releases near peak, and clears isFlipping automatically', () => {
+    const swingSeg = makeSegment({ id: 10, startZ: 0, length: 180, endZ: 180, mode: 'web_swing', deckY: 0 });
+    const phys = new PhysicsController();
+    phys.setPosition(2, 0, 3.0);
+    let maxY = 0;
+    let sawAutoRelease = false;
+    let sawFlip = false;
+    for (let i = 0; i < 180; i++) {
+      const evts = phys.step(stepInput({ holdActive: true, segments: [swingSeg], targetSpeed: 20 }));
+      maxY = Math.max(maxY, phys.getState().y);
+      if (evts.some((e) => e.type === 'swing_release' && e.peakBonus)) {
+        sawAutoRelease = true;
+      }
+      if (phys.getState().isFlipping) {
+        sawFlip = true;
+      }
+    }
+    expect(maxY).toBeLessThanOrEqual(8.0);
+    expect(sawAutoRelease).toBe(true);
+    expect(sawFlip).toBe(true);
+    // After holding steady past flip duration, isFlipping clears back to false.
+    expect(phys.getState().isFlipping).toBe(false);
+  });
+
+  it('eases in speed on mode entry (< 0.8x initially, ramping to 1.0x over ~2.4s)', () => {
+    const fallSeg = makeSegment({ id: 11, startZ: 0, length: 200, endZ: 200, mode: 'free_fall', deckY: 0 });
+    const phys = new PhysicsController();
+    const startEvt = phys.step(stepInput({ segments: [fallSeg], targetSpeed: 20 }));
+    expect(startEvt.some((e) => e.type === 'mode_change' && e.mode === 'free_fall')).toBe(true);
+    // Advance one more tick so the newly entered mode's ease-in multiplier drives speed.
+    phys.step(stepInput({ segments: [fallSeg], targetSpeed: 20 }));
+    // Initial free_fall speed = 20 * 0.85 * 0.65 ≈ 11.05 (< 16.0)
+    const entrySpeed = phys.getState().speed;
+    expect(entrySpeed).toBeLessThan(20 * 0.8);
+    // Advance 2.6 seconds -> speed settles at free_fall steady pace (~17.0 m/s).
+    for (let i = 0; i < Math.ceil(2.6 / DT); i++) {
+      phys.step(stepInput({ segments: [fallSeg], targetSpeed: 20 }));
+    }
+    expect(phys.getState().speed).toBeGreaterThan(entrySpeed + 4.5);
+    expect(phys.getState().speed).toBeCloseTo(20 * 0.85, 1);
   });
 });

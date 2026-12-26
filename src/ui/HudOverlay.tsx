@@ -230,6 +230,12 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
             {boss.tagline && <div className="sd-boss-intro-tagline">{boss.tagline}</div>}
           </div>
         )}
+
+        {hud.modeBanner && !showBossIntro && !showFlurry && (
+          <div key={hud.modeBanner} className="sd-mode-entry-banner" role="status">
+            <span>{hud.modeBanner}</span>
+          </div>
+        )}
       </div>
 
       {/* Top-Right: Angled White Comic Score Stack (Screenshot 2!) */}
@@ -368,6 +374,13 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
         </div>
       )}
 
+      {/* Celebratory Distance Milestone Pop Banner */}
+      {hud.milestoneBanner && !showBossIntro && !showFlurry && !boss?.counterWindowOpen && (
+        <div key={hud.milestoneBanner} className="sd-milestone-banner" role="status">
+          <span>{hud.milestoneBanner}</span>
+        </div>
+      )}
+
       {/* Contextual Comic Popups (THWIP!, POW!, WHAM!, COUNTER!) */}
       {showPopups && hud.popups.length > 0 && (
         <div className="sd-popup-layer">
@@ -478,7 +491,7 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
       {/* First-Run Auto-Dismissing Control Hint Strip */}
       {showHint && hud.screen === 'playing' && hud.runMode === 'rooftop' && !boss?.counterWindowOpen && (
         <div className="sd-hint-strip">
-          <span>A/D OR SWIPE: LANE • W/SPACE: JUMP • S: SLIDE • F/TAP: ATTACK</span>
+          <span>A/D OR SWIPE: LANE • W/SPACE: JUMP • S/DOWN: SLIDE-KICK • F/TAP: ATTACK</span>
         </div>
       )}
     </div>

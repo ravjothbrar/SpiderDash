@@ -14,6 +14,16 @@ interface PooledEntry<K extends string> {
   entityId: number;
   sparkLines?: THREE.LineSegments;
   rotor?: THREE.Object3D;
+  reticle?: THREE.Object3D;
+  chevron?: THREE.Object3D;
+}
+
+/** Elastic ease-out curve with ~1.07 overshoot peak around t=0.61. */
+function backOutOvershoot(t: number): number {
+  const c1 = 1.38;
+  const c3 = c1 + 1;
+  const x = t - 1;
+  return 1 + c3 * x * x * x + c1 * x * x;
 }
 
 function makeHazardTexture(): THREE.CanvasTexture {
@@ -129,19 +139,47 @@ export class ObstaclesAndPickups {
   private readonly boostTex = makeBoost2xTexture();
   private readonly boostMat: THREE.MeshBasicMaterial;
   private readonly vialLiquidMat = new THREE.MeshStandardMaterial({
-    color: '#ffe135',
-    emissive: '#ffbf00',
-    emissiveIntensity: 0.62,
-    roughness: 0.2,
+    color: '#ffd600',
+    emissive: '#ff9500',
+    emissiveIntensity: 0.35,
+    roughness: 0.22,
     metalness: 0.08,
+    toneMapped: false,
   });
   private readonly vialGlowMat = new THREE.MeshBasicMaterial({
-    color: '#ffbf00',
+    color: '#ffaa00',
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.34,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
+  private readonly vialSpecMat = new THREE.MeshBasicMaterial({
+    color: '#ffffff',
+    transparent: true,
+    opacity: 0.92,
+  });
+  private readonly reticleMat = new THREE.MeshBasicMaterial({
+    color: '#ff2240',
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  private readonly mineCoreMat = new THREE.MeshStandardMaterial({
+    color: '#ff3322',
+    emissive: '#ff1100',
+    emissiveIntensity: 0.85,
+    roughness: 0.25,
+    metalness: 0.2,
+  });
+  private readonly mineSpikeMat = new THREE.MeshStandardMaterial({
+    color: '#ff7314',
+    emissive: '#ff3800',
+    emissiveIntensity: 0.55,
+    roughness: 0.3,
+    metalness: 0.35,
+  });
+  private lastBoost2xActive: boolean | null = null;
   private readonly chromeMat = new THREE.MeshStandardMaterial({ color: '#d7e0eb', roughness: 0.18, metalness: 0.88 });
   private readonly goldMat = new THREE.MeshStandardMaterial({
     color: '#ffd236',
@@ -238,6 +276,8 @@ export class ObstaclesAndPickups {
     g.name = `Obs_${kind}`;
     let sparkLines: THREE.LineSegments | undefined;
     let rotor: THREE.Object3D | undefined;
+    let reticle: THREE.Object3D | undefined;
+    let chevron: THREE.Object3D | undefined;
 
     switch (kind) {
       case 'barrier_low': {
@@ -254,12 +294,18 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'barrier_high': {
-        // Overhead caution steel beam with clear slide-under gap!
-        const beamGeo = new THREE.BoxGeometry(2.45, 0.78, 0.36);
-        this.addOutlined(g, beamGeo, this.hazardMat, [0, 1.56, 0], undefined, 1.05);
-        const postGeo = new THREE.BoxGeometry(0.18, 2.1, 0.24);
-        this.addOutlined(g, postGeo, this.darkSteelMat, [-1.18, 1.05, 0]);
-        this.addOutlined(g, postGeo, this.darkSteelMat, [1.18, 1.05, 0]);
+        // Overhead caution steel beam filling collider y=1.05..2.10 with wide open slide-under gap!
+        const beamGeo = new THREE.BoxGeometry(2.44, 0.95, 0.36);
+        this.addOutlined(g, beamGeo, this.hazardMat, [0, 1.545, 0], undefined, 1.045);
+        const lipGeo = new THREE.BoxGeometry(2.46, 0.08, 0.4);
+        const botLip = new THREE.Mesh(lipGeo, this.amberGlowMat);
+        botLip.position.set(0, 1.09, 0);
+        const topCap = this.addOutlined(g, lipGeo, this.darkSteelMat, [0, 2.06, 0], undefined, 1.05);
+        topCap.castShadow = false;
+        g.add(botLip);
+        const postGeo = new THREE.BoxGeometry(0.14, 2.1, 0.18);
+        this.addOutlined(g, postGeo, this.darkSteelMat, [-1.2, 1.05, 0]);
+        this.addOutlined(g, postGeo, this.darkSteelMat, [1.2, 1.05, 0]);
         break;
       }
       case 'laser_beam': {
@@ -385,29 +431,85 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'block_full': {
-        // Stylized comic-shaded Armored Oscorp Rooftop Thug / Enforcer waiting to be struck!
+        // Bold armored Oscorp Trooper/Enforcer with pulsing red slide-kick reticle + downward chevron!
         const thug = new THREE.Group();
-        const legGeo = new THREE.BoxGeometry(0.28, 0.72, 0.3);
-        this.addOutlined(thug, legGeo, this.darkSteelMat, [-0.2, 0.36, 0]);
-        this.addOutlined(thug, legGeo, this.darkSteelMat, [0.2, 0.36, 0]);
-        const torsoGeo = new THREE.BoxGeometry(0.82, 0.78, 0.52);
-        this.addOutlined(thug, torsoGeo, this.gunmetalMat, [0, 1.06, 0]);
-        const chestGeo = new THREE.BoxGeometry(0.46, 0.28, 0.58);
-        this.addOutlined(thug, chestGeo, this.amberGlowMat, [0, 1.15, 0]);
-        const shGeo = new THREE.SphereGeometry(0.24, 10, 8);
-        this.addOutlined(thug, shGeo, this.turretRedMat, [-0.56, 1.32, 0]);
-        this.addOutlined(thug, shGeo, this.turretRedMat, [0.56, 1.32, 0]);
-        const armGeo = new THREE.BoxGeometry(0.24, 0.62, 0.28);
-        this.addOutlined(thug, armGeo, this.gunmetalMat, [-0.58, 0.92, 0.14], [-0.45, 0, 0]);
-        this.addOutlined(thug, armGeo, this.gunmetalMat, [0.58, 0.92, 0.14], [-0.45, 0, 0]);
-        const headGeo = new THREE.SphereGeometry(0.24, 12, 10);
-        this.addOutlined(thug, headGeo, this.darkSteelMat, [0, 1.68, 0]);
-        const visorGeo = new THREE.BoxGeometry(0.32, 0.12, 0.16);
+        // Sturdy wide combat stance boots & armored greaves.
+        const bootGeo = new THREE.BoxGeometry(0.32, 0.22, 0.44);
+        this.addOutlined(thug, bootGeo, this.turretArmorTrimMat, [-0.26, 0.11, 0.04]);
+        this.addOutlined(thug, bootGeo, this.turretArmorTrimMat, [0.26, 0.11, 0.04]);
+        const legGeo = new THREE.BoxGeometry(0.29, 0.56, 0.32);
+        this.addOutlined(thug, legGeo, this.darkSteelMat, [-0.24, 0.48, 0], [0, 0, -0.06]);
+        this.addOutlined(thug, legGeo, this.darkSteelMat, [0.24, 0.48, 0], [0, 0, 0.06]);
+        const kneeGeo = new THREE.BoxGeometry(0.28, 0.18, 0.14);
+        this.addOutlined(thug, kneeGeo, this.turretRedMat, [-0.23, 0.48, 0.18]);
+        this.addOutlined(thug, kneeGeo, this.turretRedMat, [0.23, 0.48, 0.18]);
+
+        // Broad armored torso & beveled riot shield chest plate.
+        const torsoGeo = new THREE.BoxGeometry(0.92, 0.82, 0.56);
+        this.addOutlined(thug, torsoGeo, this.gunmetalMat, [0, 1.12, 0], undefined, 1.06);
+        const beltGeo = new THREE.BoxGeometry(0.86, 0.16, 0.58);
+        this.addOutlined(thug, beltGeo, this.turretArmorTrimMat, [0, 0.78, 0]);
+        const chestPlateGeo = new THREE.BoxGeometry(0.68, 0.56, 0.2);
+        this.addOutlined(thug, chestPlateGeo, this.darkSteelMat, [0, 1.16, 0.28], undefined, 1.06);
+        const chestStripeGeo = new THREE.BoxGeometry(0.54, 0.18, 0.08);
+        const chestStripe = new THREE.Mesh(chestStripeGeo, this.amberGlowMat);
+        chestStripe.position.set(0, 1.24, 0.38);
+        thug.add(chestStripe);
+
+        // Bold crimson armored shoulder pauldrons & braced arms.
+        const shGeo = new THREE.BoxGeometry(0.4, 0.34, 0.54);
+        this.addOutlined(thug, shGeo, this.turretRedMat, [-0.62, 1.38, 0.02], [0, 0, 0.18], 1.07);
+        this.addOutlined(thug, shGeo, this.turretRedMat, [0.62, 1.38, 0.02], [0, 0, -0.18], 1.07);
+        const armGeo = new THREE.BoxGeometry(0.28, 0.64, 0.32);
+        this.addOutlined(thug, armGeo, this.gunmetalMat, [-0.66, 0.94, 0.16], [-0.52, 0, 0.08]);
+        this.addOutlined(thug, armGeo, this.gunmetalMat, [0.66, 0.94, 0.16], [-0.52, 0, -0.08]);
+        const gauntGeo = new THREE.BoxGeometry(0.32, 0.26, 0.36);
+        this.addOutlined(thug, gauntGeo, this.turretArmorTrimMat, [-0.64, 0.72, 0.34]);
+        this.addOutlined(thug, gauntGeo, this.turretArmorTrimMat, [0.64, 0.72, 0.34]);
+
+        // Armored helmet with crest & menacing glowing crimson visor.
+        const headGeo = new THREE.SphereGeometry(0.27, 12, 10);
+        this.addOutlined(thug, headGeo, this.darkSteelMat, [0, 1.76, 0], undefined, 1.08);
+        const crestGeo = new THREE.BoxGeometry(0.14, 0.16, 0.42);
+        this.addOutlined(thug, crestGeo, this.turretRedMat, [0, 1.98, -0.02]);
+        const visorGeo = new THREE.BoxGeometry(0.38, 0.13, 0.18);
         const visor = new THREE.Mesh(visorGeo, this.laserRedMat);
-        visor.position.set(0, 1.69, 0.2);
+        visor.position.set(0, 1.76, 0.21);
         thug.add(visor);
         g.add(thug);
         rotor = thug;
+
+        // Pulsing red comic slide-kick target reticle ring hovering at waist/chest level.
+        const retGrp = new THREE.Group();
+        retGrp.position.set(0, 1.04, 0.56);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.048, 6, 24), this.reticleMat);
+        const tickH = new THREE.BoxGeometry(0.22, 0.06, 0.04);
+        const tickV = new THREE.BoxGeometry(0.06, 0.22, 0.04);
+        const tL = new THREE.Mesh(tickH, this.reticleMat);
+        tL.position.set(-0.52, 0, 0);
+        const tR = new THREE.Mesh(tickH, this.reticleMat);
+        tR.position.set(0.52, 0, 0);
+        const tT = new THREE.Mesh(tickV, this.reticleMat);
+        tT.position.set(0, 0.52, 0);
+        const tB = new THREE.Mesh(tickV, this.reticleMat);
+        tB.position.set(0, -0.52, 0);
+        retGrp.add(ring, tL, tR, tT, tB);
+        g.add(retGrp);
+        reticle = retGrp;
+
+        // Crisp downward chevron cue indicating SWIPE DOWN TO SLIDE-KICK.
+        const chevGrp = new THREE.Group();
+        chevGrp.position.set(0, 1.56, 0.58);
+        const legC = new THREE.BoxGeometry(0.32, 0.085, 0.04);
+        const cL = new THREE.Mesh(legC, this.reticleMat);
+        cL.position.set(-0.1, 0, 0);
+        cL.rotation.z = -0.68;
+        const cR = new THREE.Mesh(legC, this.reticleMat);
+        cR.position.set(0.1, 0, 0);
+        cR.rotation.z = 0.68;
+        chevGrp.add(cL, cR);
+        g.add(chevGrp);
+        chevron = chevGrp;
         break;
       }
       case 'ac_unit': {
@@ -446,14 +548,41 @@ export class ObstaclesAndPickups {
         rotor = ring;
         break;
       }
-      case 'spot_portal':
-      case 'portal_hazard': {
+      case 'spot_portal': {
         const disc = new THREE.Mesh(new THREE.CircleGeometry(0.75, 22), this.voidMat);
         disc.position.y = 0.92;
         const halo = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.12, 8, 26), this.portalHaloMat);
         halo.position.y = 0.92;
         g.add(disc, halo);
         rotor = halo;
+        break;
+      }
+      case 'portal_hazard': {
+        // Unmistakable spinning neon-crimson/orange spiky energy mine contrasting against bright portal rings!
+        const minePivot = new THREE.Group();
+        minePivot.position.y = 0.92;
+        const coreGeo = new THREE.OctahedronGeometry(0.42, 0);
+        this.addOutlined(minePivot, coreGeo, this.mineCoreMat, [0, 0, 0], undefined, 1.12);
+
+        const spikeGeo = new THREE.ConeGeometry(0.155, 0.72, 4);
+        const spikeSpecs: Array<[[number, number, number], [number, number, number]]> = [
+          [[0, 0.56, 0], [0, 0, 0]],
+          [[0, -0.56, 0], [Math.PI, 0, 0]],
+          [[0.56, 0, 0], [0, 0, -Math.PI * 0.5]],
+          [[-0.56, 0, 0], [0, 0, Math.PI * 0.5]],
+          [[0, 0, 0.56], [Math.PI * 0.5, 0, 0]],
+          [[0, 0, -0.56], [-Math.PI * 0.5, 0, 0]],
+        ];
+        for (const [pos, rot] of spikeSpecs) {
+          this.addOutlined(minePivot, spikeGeo, this.mineSpikeMat, pos, rot, 1.14);
+        }
+
+        const warnRing = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.08, 8, 24), this.laserRedMat);
+        const warnRing2 = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.055, 6, 22), this.amberGlowMat);
+        warnRing2.rotation.x = Math.PI * 0.5;
+        minePivot.add(warnRing, warnRing2);
+        g.add(minePivot);
+        rotor = minePivot;
         break;
       }
       case 'tentacle_slam': {
@@ -487,7 +616,7 @@ export class ObstaclesAndPickups {
 
     g.visible = false;
     this.group.add(g);
-    return { kind, group: g, active: false, entityId: -1, sparkLines, rotor };
+    return { kind, group: g, active: false, entityId: -1, sparkLines, rotor, reticle, chevron };
   }
 
   private createPickupMesh(kind: PickupKind): PooledEntry<PickupKind> {
@@ -498,18 +627,43 @@ export class ObstaclesAndPickups {
     switch (kind) {
       case 'vial':
       case 'vial_cluster': {
-        // Sleek glowing vertical Yellow Vial with dark metallic caps, crisp comic ink outline & tight golden halo!
+        // Vibrant glossy tilted glowing vial with bold comic ink outline, specular highlight strip & base halo ring!
         const inner = new THREE.Group();
-        const cylGeo = new THREE.CylinderGeometry(0.135, 0.135, 0.78, 12);
-        this.addOutlined(inner, cylGeo, this.vialLiquidMat, [0, 0, 0], undefined, 1.15);
-        const capGeo = new THREE.CylinderGeometry(0.165, 0.165, 0.11, 12);
-        this.addOutlined(inner, capGeo, this.darkSteelMat, [0, 0.43, 0], undefined, 1.11);
-        this.addOutlined(inner, capGeo, this.darkSteelMat, [0, -0.43, 0], undefined, 1.11);
-        const collarGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.045, 12);
-        this.addOutlined(inner, collarGeo, this.gunmetalMat, [0, 0.35, 0], undefined, 1.08);
-        this.addOutlined(inner, collarGeo, this.gunmetalMat, [0, -0.35, 0], undefined, 1.08);
-        const glow = new THREE.Mesh(new THREE.CapsuleGeometry(0.175, 0.72, 6, 10), this.vialGlowMat);
-        inner.add(glow);
+        const tilt = new THREE.Group();
+        tilt.rotation.z = 0.21; // ~12° stylish diagonal tilt preserved while spinning on Y!
+        const cylGeo = new THREE.CylinderGeometry(0.145, 0.145, 0.8, 12);
+        this.addOutlined(tilt, cylGeo, this.vialLiquidMat, [0, 0, 0], undefined, 1.2);
+        const capGeo = new THREE.CylinderGeometry(0.175, 0.175, 0.115, 12);
+        this.addOutlined(tilt, capGeo, this.darkSteelMat, [0, 0.44, 0], undefined, 1.15);
+        this.addOutlined(tilt, capGeo, this.darkSteelMat, [0, -0.44, 0], undefined, 1.15);
+        const collarGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.05, 12);
+        this.addOutlined(tilt, collarGeo, this.gunmetalMat, [0, 0.36, 0], undefined, 1.13);
+        this.addOutlined(tilt, collarGeo, this.gunmetalMat, [0, -0.36, 0], undefined, 1.13);
+
+        // Crisp glossy white specular highlight strip & catchlight dot on glass cylinder (front & back).
+        const specStripGeo = new THREE.BoxGeometry(0.044, 0.46, 0.02);
+        const specDotGeo = new THREE.BoxGeometry(0.046, 0.08, 0.02);
+        const specF = new THREE.Mesh(specStripGeo, this.vialSpecMat);
+        specF.position.set(-0.055, 0.06, 0.146);
+        specF.rotation.y = -0.35;
+        const dotF = new THREE.Mesh(specDotGeo, this.vialSpecMat);
+        dotF.position.set(-0.055, -0.24, 0.146);
+        dotF.rotation.y = -0.35;
+        const specB = new THREE.Mesh(specStripGeo, this.vialSpecMat);
+        specB.position.set(0.055, 0.06, -0.146);
+        specB.rotation.y = -0.35;
+        tilt.add(specF, dotF, specB);
+
+        const glow = new THREE.Mesh(new THREE.CapsuleGeometry(0.195, 0.74, 6, 10), this.vialGlowMat);
+        tilt.add(glow);
+        inner.add(tilt);
+
+        // Subtle glowing base halo ring lying flat beneath the tilted vial.
+        const baseHalo = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.036, 6, 22), this.vialGlowMat);
+        baseHalo.rotation.x = Math.PI * 0.5;
+        baseHalo.position.y = -0.54;
+        inner.add(baseHalo);
+
         if (kind === 'vial_cluster') {
           inner.scale.setScalar(1.22);
         }
@@ -585,9 +739,9 @@ export class ObstaclesAndPickups {
         const inner = new THREE.Group();
         const clockGeo = new THREE.TorusGeometry(0.46, 0.09, 8, 22);
         this.addOutlined(inner, clockGeo, this.electricBlueMat, [0, 0, 0]);
-        const h1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.08), this.vialLiquidMat);
+        const h1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.08), this.amberGlowMat);
         h1.position.y = 0.14;
-        const h2 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.08), this.vialLiquidMat);
+        const h2 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.08), this.amberGlowMat);
         h2.position.x = 0.1;
         inner.add(h1, h2);
         g.add(inner);
@@ -655,7 +809,26 @@ export class ObstaclesAndPickups {
     laneWidth = 2.6,
     zSign: -1 | 1 = -1,
     originZ = 0,
+    boost2xActive = false,
   ): void {
+    // Shift vial liquid & halo dynamically to electric neon blue while 2X boost is active.
+    if (this.lastBoost2xActive !== boost2xActive) {
+      this.lastBoost2xActive = boost2xActive;
+      if (boost2xActive) {
+        this.vialLiquidMat.color.set('#00dcff');
+        this.vialLiquidMat.emissive.set('#0088ff');
+        this.vialLiquidMat.emissiveIntensity = 0.42;
+        this.vialGlowMat.color.set('#00b4ff');
+        this.vialGlowMat.opacity = 0.38;
+      } else {
+        this.vialLiquidMat.color.set('#ffd600');
+        this.vialLiquidMat.emissive.set('#ff9500');
+        this.vialLiquidMat.emissiveIntensity = 0.35;
+        this.vialGlowMat.color.set('#ffaa00');
+        this.vialGlowMat.opacity = 0.34;
+      }
+    }
+
     // Reset active flags without reallocating.
     for (const pool of this.obstaclePools.values()) {
       for (const e of pool) e.active = false;
@@ -671,7 +844,19 @@ export class ObstaclesAndPickups {
       entry.entityId = obs.id;
       const x = obs.lane === 'all' ? 0 : obs.lane * laneWidth;
       entry.group.position.set(x, obs.y, (obs.z - originZ) * zSign);
-      entry.group.scale.set(obs.lane === 'all' ? Math.max(1, obs.widthLanes * 1.15) : 1, 1, 1);
+
+      // Dynamic elastic pop-up for approaching grounded rooftop/tunnel obstacles (34m..54m ahead).
+      let popY = 1;
+      if (obs.kind !== 'portal_hazard' && !obs.isProjectile) {
+        const distAhead = obs.z - originZ;
+        if (distAhead >= 54) {
+          popY = 0.15;
+        } else if (distAhead > 34) {
+          const t = Math.max(0, Math.min(1, (54 - distAhead) / 20));
+          popY = Math.max(0.15, backOutOvershoot(t));
+        }
+      }
+      entry.group.scale.set(obs.lane === 'all' ? Math.max(1, obs.widthLanes * 1.15) : 1, popY, 1);
       entry.group.visible = true;
 
       if (entry.sparkLines) {
@@ -706,12 +891,25 @@ export class ObstaclesAndPickups {
           entry.rotor.rotation.z = Math.sin(elapsedSec * 2.8 + obs.id) * 0.14;
         } else if (obs.kind === 'ac_unit') {
           entry.rotor.rotation.y = elapsedSec * 14;
-        } else if (obs.kind === 'pumpkin_bomb' || obs.kind === 'spot_portal' || obs.kind === 'portal_hazard') {
+        } else if (obs.kind === 'portal_hazard') {
+          entry.rotor.rotation.z = elapsedSec * 5.2 + obs.id * 0.4;
+          entry.rotor.rotation.y = elapsedSec * 4.4 + obs.id * 0.3;
+          entry.rotor.rotation.x = elapsedSec * 2.1;
+          entry.rotor.scale.setScalar(1 + Math.sin(elapsedSec * 10 + obs.id) * 0.08);
+        } else if (obs.kind === 'pumpkin_bomb' || obs.kind === 'spot_portal') {
           entry.rotor.rotation.z = elapsedSec * 6.5;
           entry.rotor.rotation.y = elapsedSec * 3.2;
         } else if (obs.kind === 'block_full') {
           entry.rotor.position.y = Math.abs(Math.sin(elapsedSec * 3.5 + obs.id)) * 0.06;
         }
+      }
+      if (entry.reticle) {
+        const pulse = 1 + Math.sin(elapsedSec * 9.5 + obs.id) * 0.11;
+        entry.reticle.scale.setScalar(pulse);
+        entry.reticle.rotation.z = elapsedSec * 1.4;
+      }
+      if (entry.chevron) {
+        entry.chevron.position.y = 1.56 - Math.abs(Math.sin(elapsedSec * 7.2 + obs.id)) * 0.16;
       }
     }
 
@@ -824,6 +1022,10 @@ export class ObstaclesAndPickups {
     this.boostTex.dispose();
     this.vialLiquidMat.dispose();
     this.vialGlowMat.dispose();
+    this.vialSpecMat.dispose();
+    this.reticleMat.dispose();
+    this.mineCoreMat.dispose();
+    this.mineSpikeMat.dispose();
     this.chromeMat.dispose();
     this.goldMat.dispose();
     this.iso8Mat.dispose();

@@ -60,8 +60,8 @@ const TAG_SWAP_COOLDOWN_SEC = 8.0;
 const BASE_COMBO_WINDOW_SEC = 4.2;
 const ENDLESS_PORTAL_INTERVAL_M = 260;
 const ENDLESS_BOSS_INTERVAL_M = 850;
-const ENDLESS_SPEED_BASE = 26;
-const ENDLESS_SPEED_MAX = 54;
+const ENDLESS_SPEED_BASE = 17.5;
+const ENDLESS_SPEED_MAX = 44;
 const BOSS_INTRO_DURATION_SEC = 1.8;
 const BOSS_FLURRY_DURATION_SEC = 2.6;
 const BOSS_COUNTER_SCORE = 1500;
@@ -253,7 +253,23 @@ export class GameLoop {
   private nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
   private endlessDimensionIndex = 0;
   private endlessBossIndex = 0;
+  private endlessDimensionOrder: DimensionId[] = DIMENSION_LIST.map((d) => d.id);
+  private endlessBossOrder: CharacterId[] = [...VILLAIN_IDS];
+  private endlessTunnelPhase = 0;
+  private rooftopStretchCount = 0;
+  private rooftopSegmentsSinceTunnel = 0;
+  private inRooftopStretch = false;
+  private tunnelSegsRemaining = 0;
   private rowCounter = 0;
+
+  // Milestone & mode-entry banners.
+  private nextMilestoneDistance = 500;
+  private milestoneBanner?: string;
+  private milestoneBannerTimer = 0;
+  private modeBanner?: string;
+  private modeBannerTimer = 0;
+  private lastModeForBanner: RunMode = 'rooftop';
+  private lastTunnelActive = false;
 
   // Fixed-timestep & animation loop.
   private accumulator = 0;
@@ -414,21 +430,37 @@ export class GameLoop {
     this.flushHudIfNeeded(true);
   }
 
-  public startUnlimited(dimension?: DimensionId): void {
+  public startUnlimited(dimension?: DimensionId, seedOverride?: number): void {
+    const runSeed =
+      seedOverride !== undefined
+        ? seedOverride >>> 0
+        : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
     this.isEndless = true;
     this.issueNumber = 0;
     this.currentIssue = getIssueDef(1);
     this.targetDistance = 0;
-    const startDim = dimension ?? 'brooklyn_sunset';
+
+    const orderRng = createRng(runSeed ^ 0x9e3779b9);
+    const allDims = DIMENSION_LIST.map((d) => d.id);
+    this.shuffleInPlace(orderRng, allDims);
+    const startDim = dimension ?? allDims[0];
+    if (dimension) {
+      const rest = allDims.filter((d) => d !== startDim);
+      this.endlessDimensionOrder = [startDim, ...rest];
+    } else {
+      this.endlessDimensionOrder = allDims;
+    }
     this.dimension = startDim;
-    this.endlessDimensionIndex = Math.max(
-      0,
-      DIMENSION_LIST.findIndex((d) => d.id === startDim),
-    );
+    this.endlessDimensionIndex = 0;
+
+    this.endlessBossOrder = [...VILLAIN_IDS];
+    this.shuffleInPlace(orderRng, this.endlessBossOrder);
     this.endlessBossIndex = 0;
+    this.endlessTunnelPhase = Math.floor(orderRng() * 3);
+
     this.nextEndlessPortalZ = ENDLESS_PORTAL_INTERVAL_M;
     this.nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
-    this.resetRunState(ENDLESS_SPEED_BASE, this.baseSeed + 99123);
+    this.resetRunState(ENDLESS_SPEED_BASE, runSeed);
     this.setScreen('playing');
     this.callbacks.onDimensionChange?.(this.dimension);
     this.pushPopup('UNLIMITED RUN!', startDim.replace(/_/g, ' ').toUpperCase(), 0.5, 0.24, '#ffd43b', 'boss', 1700);
@@ -461,6 +493,20 @@ export class GameLoop {
     this.cachedBossSnapshot = null;
     this.input.reset();
     this.initSquadFromSave();
+    this.isEndless = false;
+    this.dimension = 'brooklyn_sunset';
+    this.physics.reset('brooklyn_sunset', ENDLESS_SPEED_BASE);
+    this.popups = [];
+    this.modeBanner = undefined;
+    this.modeBannerTimer = 0;
+    this.milestoneBanner = undefined;
+    this.milestoneBannerTimer = 0;
+    this.nextMilestoneDistance = 500;
+    this.lastModeForBanner = 'rooftop';
+    this.lastTunnelActive = false;
+    this.activeOverrideClip = null;
+    this.overrideClipTimerSec = 0;
+    this.seedInitialTrack();
     this.setScreen('menu');
     this.flushHudIfNeeded(true);
   }
@@ -725,6 +771,8 @@ export class GameLoop {
       isNewBest: this.isNewBest,
       defeatReason: this.defeatReason,
       fps: Math.round(this.smoothedFps),
+      modeBanner: this.modeBanner,
+      milestoneBanner: this.milestoneBanner,
       audioMuted: this.save.settings.muted,
       elapsedSec: Number(this.elapsedSec.toFixed(2)),
     };
@@ -812,6 +860,8 @@ export class GameLoop {
         setMode: (mode) => {
           const evt = this.physics.setMode(mode);
           if (evt) {
+            this.lastModeForBanner = mode;
+            this.triggerModeBannerForMode(mode);
             this.callbacks.onEvent?.(evt);
           }
           this.hudDirty = true;
@@ -936,6 +986,22 @@ export class GameLoop {
 
     if (this.tagSwapCooldownSec > 0) {
       this.tagSwapCooldownSec = Math.max(0, this.tagSwapCooldownSec - dt);
+    }
+
+    if (this.milestoneBannerTimer > 0) {
+      this.milestoneBannerTimer = Math.max(0, this.milestoneBannerTimer - dt);
+      if (this.milestoneBannerTimer === 0) {
+        this.milestoneBanner = undefined;
+        this.hudDirty = true;
+      }
+    }
+
+    if (this.modeBannerTimer > 0) {
+      this.modeBannerTimer = Math.max(0, this.modeBannerTimer - dt);
+      if (this.modeBannerTimer === 0) {
+        this.modeBanner = undefined;
+        this.hudDirty = true;
+      }
     }
 
     // Tag-in swing transition (1.1s).
@@ -1064,6 +1130,32 @@ export class GameLoop {
     const distDelta = Math.max(0, physAfter.distance - physBefore.distance);
     this.score += distDelta * 2.5 * this.getTotalMultiplier();
 
+    // Distance milestone banners every 500m.
+    while (physAfter.distance >= this.nextMilestoneDistance) {
+      const m = this.nextMilestoneDistance;
+      this.milestoneBanner = `${m.toLocaleString('en-US')} METERS`;
+      this.milestoneBannerTimer = 2.4;
+      this.nextMilestoneDistance += 500;
+      this.hudDirty = true;
+    }
+
+    // Mode-entry & reactor tunnel banners.
+    const activeSeg = this.segments.find(
+      (seg) => physAfter.distance >= seg.startZ && physAfter.distance < seg.endZ,
+    );
+    const isTunnel =
+      physAfter.runMode === 'rooftop' && activeSeg?.environmentStyle === 'indoor_tunnel';
+    if (isTunnel && !this.lastTunnelActive) {
+      this.lastModeForBanner = physAfter.runMode;
+      this.modeBanner = 'REACTOR TUNNEL! SWIPE DOWN TO SLIDE & KICK';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    } else if (physAfter.runMode !== this.lastModeForBanner) {
+      this.lastModeForBanner = physAfter.runMode;
+      this.triggerModeBannerForMode(physAfter.runMode);
+    }
+    this.lastTunnelActive = Boolean(isTunnel);
+
     // Process physics event stream.
     for (let i = 0; i < events.length; i++) {
       this.handlePhysicsEvent(events[i]);
@@ -1080,6 +1172,22 @@ export class GameLoop {
     this.pruneBehindPlayer(physAfter.distance);
 
     this.hudDirty = true;
+  }
+
+  private triggerModeBannerForMode(mode: RunMode): void {
+    if (mode === 'free_fall') {
+      this.modeBanner = 'PORTAL DIVE! FLY THROUGH RINGS • DODGE RED MINES';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    } else if (mode === 'web_swing') {
+      this.modeBanner = 'WEB-SWING! HOLD TO SWING • RELEASE AT PEAK';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    } else if (mode === 'wall_crawl') {
+      this.modeBanner = 'WALL-CRAWL! SWIPE LEFT / RIGHT';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    }
   }
 
   private handlePhysicsEvent(evt: PhysicsEvent): void {
@@ -1142,15 +1250,39 @@ export class GameLoop {
         this.incrementCombo(evt.comboDelta ?? 1);
         const pts = Math.round((evt.scoreDelta ?? 250) * smashPerkMult * this.getTotalMultiplier());
         this.score += pts;
-        this.pushPopup(
-          pickRandom(this.rng, ['SMASH!', 'POW!', 'WHAM!']),
-          `+${pts}`,
-          0.5,
-          0.38,
-          '#ff9233',
-          'hit',
-          680,
-        );
+        if (evt.reason === 'slide_kick') {
+          this.vialsRun += 5;
+          this.hudDirty = true;
+          this.pushPopup(
+            pickRandom(this.rng, ['WHAK!', 'BAM!', 'POW!']),
+            `+5 VIALS • +${pts}`,
+            0.5,
+            0.36,
+            '#ffd43b',
+            'onomatopoeia',
+            760,
+          );
+        } else if (evt.reason === 'aerial_kick') {
+          this.pushPopup(
+            'POW! AERIAL KO!',
+            `+${pts}`,
+            0.5,
+            0.34,
+            '#48f0ff',
+            'onomatopoeia',
+            780,
+          );
+        } else {
+          this.pushPopup(
+            pickRandom(this.rng, ['SMASH!', 'POW!', 'WHAM!']),
+            `+${pts}`,
+            0.5,
+            0.38,
+            '#ff9233',
+            'hit',
+            680,
+          );
+        }
         break;
       }
       case 'near_miss': {
@@ -1162,7 +1294,11 @@ export class GameLoop {
           : 1;
         const pts = Math.round((evt.scoreDelta ?? 150) * slowmoBonus * this.getTotalMultiplier());
         this.score += pts;
-        this.pushPopup('NEAR MISS!', `+${pts}`, 0.5, 0.4, '#ffd43b', 'combo', 650);
+        if (evt.reason === 'slide_clear') {
+          this.pushPopup('SLIDE!', `+${pts}`, 0.5, 0.38, '#48f0ff', 'combo', 650);
+        } else {
+          this.pushPopup('NEAR MISS!', `+${pts}`, 0.5, 0.4, '#ffd43b', 'combo', 650);
+        }
         break;
       }
       case 'shield_break': {
@@ -1372,7 +1508,7 @@ export class GameLoop {
       }
     } else {
       if (distance >= this.nextEndlessBossZ && !this.cachedBossSnapshot) {
-        const villain = VILLAIN_IDS[this.endlessBossIndex % VILLAIN_IDS.length];
+        const villain = this.endlessBossOrder[this.endlessBossIndex % this.endlessBossOrder.length];
         this.endlessBossIndex += 1;
         this.nextEndlessBossZ = distance + ENDLESS_BOSS_INTERVAL_M;
         this.spawnBoss(villain);
@@ -1709,6 +1845,13 @@ export class GameLoop {
     this.pendingTagTargetIndex = -1;
     this.activePowerUps = [];
     this.popups = [];
+    this.nextMilestoneDistance = 500;
+    this.milestoneBanner = undefined;
+    this.milestoneBannerTimer = 0;
+    this.modeBanner = undefined;
+    this.modeBannerTimer = 0;
+    this.lastModeForBanner = 'rooftop';
+    this.lastTunnelActive = false;
     this.activeOverrideClip = null;
     this.overrideClipTimerSec = 0;
     this.bossSpawnedForRun = false;
@@ -1864,11 +2007,21 @@ export class GameLoop {
 
   private computeTargetSpeed(distance: number): number {
     if (this.isEndless) {
-      const t = clamp(distance / 2400, 0, 1);
-      return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_MAX - ENDLESS_SPEED_BASE) * t;
+      const t = clamp(distance / 3600, 0, 1);
+      return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_MAX - ENDLESS_SPEED_BASE) * Math.pow(t, 0.85);
     }
     const progress = this.targetDistance > 0 ? clamp(distance / this.targetDistance, 0, 1) : 0;
     return this.currentIssue.speedBase + (this.currentIssue.speedMax - this.currentIssue.speedBase) * progress;
+  }
+
+  private shuffleInPlace<T>(rng: () => number, items: T[]): T[] {
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = items[i];
+      items[i] = items[j];
+      items[j] = tmp;
+    }
+    return items;
   }
 
   private setScreen(next: GameScreenState): void {
@@ -2040,6 +2193,10 @@ export class GameLoop {
     this.currentElevation = 0;
     this.rowCounter = 0;
     this.activePortalDistance = undefined;
+    this.rooftopStretchCount = 1;
+    this.rooftopSegmentsSinceTunnel = 1;
+    this.inRooftopStretch = true;
+    this.tunnelSegsRemaining = 0;
 
     // Clean safe runway opening segment so first 1.5s feel welcoming & iconic!
     const introSeg: TrackSegment = {
@@ -2056,6 +2213,7 @@ export class GameLoop {
       elevation: 0,
       deckY: 0,
       propsSeed: Math.floor(this.rng() * 100000),
+      environmentStyle: 'rooftop',
     };
     this.segments.push(introSeg);
     this.generatedEndZ = introSeg.endZ;
@@ -2071,8 +2229,8 @@ export class GameLoop {
   private resolveSetPieceAt(z: number): { mode: RunMode; dimension: DimensionId; marker?: SetPieceMarker } {
     if (this.isEndless) {
       if (z >= this.nextEndlessPortalZ) {
-        this.endlessDimensionIndex = (this.endlessDimensionIndex + 1) % DIMENSION_LIST.length;
-        const nextDim = DIMENSION_LIST[this.endlessDimensionIndex].id;
+        this.endlessDimensionIndex = (this.endlessDimensionIndex + 1) % this.endlessDimensionOrder.length;
+        const nextDim = this.endlessDimensionOrder[this.endlessDimensionIndex];
         this.activePortalDistance = z;
         this.nextEndlessPortalZ = z + ENDLESS_PORTAL_INTERVAL_M;
         return { mode: 'free_fall', dimension: nextDim };
@@ -2080,7 +2238,7 @@ export class GameLoop {
       const cyclePos = Math.floor(z / 130) % 4;
       const mode: RunMode =
         cyclePos === 1 ? 'web_swing' : cyclePos === 3 ? 'wall_crawl' : 'rooftop';
-      return { mode, dimension: DIMENSION_LIST[this.endlessDimensionIndex].id };
+      return { mode, dimension: this.endlessDimensionOrder[this.endlessDimensionIndex] };
     }
 
     const progress = this.targetDistance > 0 ? clamp(z / this.targetDistance, 0, 0.999) : 0;
@@ -2112,18 +2270,82 @@ export class GameLoop {
               ? 56
               : 54;
 
+      // Determine indoor reactor tunnel stretches (Issue #5 Oscorp rooftops & every 3rd rooftop stretch).
+      const isOscorpIssue5Tunnel =
+        !this.isEndless &&
+        this.currentIssue.number === 5 &&
+        dim === 'oscorp_reactor' &&
+        mode === 'rooftop' &&
+        this.nextSegmentIndex > 0;
+
+      let environmentStyle: 'rooftop' | 'indoor_tunnel' = 'rooftop';
+      let hasBlastDoor = false;
+      let hasTunnelExitPortal = false;
+
+      if (mode === 'rooftop') {
+        if (!this.inRooftopStretch) {
+          this.inRooftopStretch = true;
+          this.rooftopStretchCount += 1;
+        }
+
+        if (isOscorpIssue5Tunnel) {
+          environmentStyle = 'indoor_tunnel';
+          if (!prevSeg || prevSeg.environmentStyle !== 'indoor_tunnel') {
+            hasBlastDoor = true;
+          }
+          this.rooftopSegmentsSinceTunnel = 0;
+          this.tunnelSegsRemaining = 0;
+        } else if (this.tunnelSegsRemaining > 0) {
+          environmentStyle = 'indoor_tunnel';
+          this.tunnelSegsRemaining -= 1;
+          if (this.tunnelSegsRemaining === 0) {
+            hasTunnelExitPortal = true;
+          }
+          this.rooftopSegmentsSinceTunnel = 0;
+        } else {
+          const stretchTrigger = this.isEndless
+            ? (this.rooftopStretchCount + this.endlessTunnelPhase) % 3 === 2
+            : this.rooftopStretchCount % 3 === 2;
+          const shouldStartTunnel =
+            this.nextSegmentIndex > 1 &&
+            (stretchTrigger || this.rooftopSegmentsSinceTunnel >= 4);
+          if (shouldStartTunnel) {
+            environmentStyle = 'indoor_tunnel';
+            hasBlastDoor = true;
+            this.tunnelSegsRemaining = 1 + Math.floor(this.rng() * 2);
+            this.rooftopSegmentsSinceTunnel = 0;
+          } else {
+            this.rooftopSegmentsSinceTunnel += 1;
+          }
+        }
+      } else {
+        this.inRooftopStretch = false;
+        this.tunnelSegsRemaining = 0;
+      }
+
+      if (
+        prevSeg &&
+        prevSeg.environmentStyle === 'indoor_tunnel' &&
+        environmentStyle !== 'indoor_tunnel' &&
+        !prevSeg.hasTunnelExitPortal
+      ) {
+        prevSeg.hasTunnelExitPortal = true;
+      }
+
+      const isIndoorTunnel = environmentStyle === 'indoor_tunnel';
       const isPortalTransition = Boolean(prevSeg && prevSeg.dimension !== dim);
       const hasGap =
         mode === 'rooftop' &&
+        !isIndoorTunnel &&
         this.nextSegmentIndex > 1 &&
         this.rng() < 0.58;
-      const gapLength = hasGap ? 8.5 + this.rng() * 3.5 : undefined;
-      const gapStartOffset = hasGap ? length - (gapLength ?? 9) - 10 : undefined;
+      const gapLength = hasGap ? 6.5 + this.rng() * 3.0 : undefined;
+      const gapStartOffset = hasGap ? length - (gapLength ?? 8) - 10 : undefined;
 
-      // Subtle rooftop elevation changes & occasional ramp launch!
+      // Subtle rooftop elevation changes & occasional ramp launch (kept flat inside enclosed tunnels).
       const startElev = this.currentElevation;
       let endElev = startElev;
-      if (mode === 'rooftop' && !hasGap && this.rng() < 0.25) {
+      if (mode === 'rooftop' && !hasGap && !isIndoorTunnel && this.rng() < 0.25) {
         endElev = clamp(startElev + (this.rng() < 0.5 ? 1.8 : -1.5), -1.5, 3.2);
       } else if (mode !== 'rooftop') {
         endElev = 0;
@@ -2150,6 +2372,9 @@ export class GameLoop {
         isPortalEntry: mode === 'free_fall' || isPortalTransition,
         isPortalExit: mode === 'free_fall',
         portalTargetDimension: isPortalTransition ? dim : undefined,
+        environmentStyle,
+        hasBlastDoor,
+        hasTunnelExitPortal,
       };
 
       this.currentElevation = endElev;
@@ -2176,7 +2401,77 @@ export class GameLoop {
     }
   }
 
+  private spawnTrooperSquad(
+    z: number,
+    surfaceY: number,
+    segId: number,
+    count: 2 | 3,
+  ): void {
+    const lanes: readonly LaneIndex[] =
+      count === 3
+        ? [-1, 0, 1]
+        : this.rng() < 0.5
+          ? [-1, 0]
+          : [0, 1];
+    for (const lane of lanes) {
+      this.obstacles.push(this.createObstacle('block_full', lane, z, surfaceY, segId));
+    }
+    const leadLane: LaneIndex = count === 3 ? 0 : lanes[0];
+    for (let k = 1; k <= 3; k++) {
+      this.pickups.push(
+        this.createPickup('vial', leadLane, z - k * 2.5, surfaceY + 1.0, segId, 1),
+      );
+    }
+  }
+
   private populateRooftopSegment(seg: TrackSegment): void {
+    if (seg.environmentStyle === 'indoor_tunnel') {
+      const rowSpacing = Math.max(13.5, 18.0 - this.currentIssue.obstacleDensity * 2.6);
+      for (let z = seg.startZ + 10; z < seg.endZ - 8; z += rowSpacing) {
+        this.rowCounter += 1;
+        const surfaceY = this.segmentYAt(seg, z);
+        const roll = this.rng();
+
+        if (roll < 0.36) {
+          this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.45 ? 3 : 2);
+          continue;
+        }
+
+        if (roll < 0.72) {
+          const beamKind: ObstacleKind = this.rng() < 0.55 ? 'barrier_high' : 'laser_beam';
+          const lanes: LaneIndex[] =
+            this.rng() < 0.45
+              ? [-1, 0, 1]
+              : [pickRandom(this.rng, [-1, 0, 1] as const), pickRandom(this.rng, [-1, 0, 1] as const)];
+          const uniqueLanes = Array.from(new Set(lanes));
+          for (const lane of uniqueLanes) {
+            this.obstacles.push(this.createObstacle(beamKind, lane, z, surfaceY, seg.id));
+          }
+          const vialLane = uniqueLanes[0];
+          for (let v = 0; v < 3; v++) {
+            this.pickups.push(
+              this.createPickup('vial', vialLane, z - 2.5 + v * 2.5, surfaceY + 0.55, seg.id, 1),
+            );
+          }
+          continue;
+        }
+
+        const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
+        const occupied = ([-1, 0, 1] as const).filter((l) => l !== freeLane);
+        for (const lane of occupied) {
+          const kind: ObstacleKind = this.rng() < 0.65 ? 'vent_steam' : 'barrier_high';
+          this.obstacles.push(this.createObstacle(kind, lane, z, surfaceY, seg.id));
+        }
+        for (let v = 0; v < 3; v++) {
+          this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
+        }
+        if (this.rowCounter % 3 === 0) {
+          this.spawnPowerUpAt(freeLane, z + 5.5, surfaceY + 1.25, seg.id);
+        }
+      }
+      return;
+    }
+
     const gapStartZ = seg.hasGap && seg.gapStartOffset !== undefined
       ? seg.startZ + seg.gapStartOffset
       : seg.endZ + 999;
@@ -2205,8 +2500,8 @@ export class GameLoop {
       const surfaceY = this.segmentYAt(seg, z);
       const roll = this.rng();
 
-      // Signature twin-core blue Oscorp turrets flanking a center vial streak (like screenshot 2!)
-      if (roll < 0.24) {
+      // Signature twin-core blue Oscorp turrets flanking a center vial streak.
+      if (roll < 0.22) {
         this.obstacles.push(this.createObstacle('turret_blue', -1, z, surfaceY, seg.id));
         this.obstacles.push(this.createObstacle('turret_blue', 1, z, surfaceY, seg.id));
         for (let k = -1; k <= 1; k++) {
@@ -2216,6 +2511,12 @@ export class GameLoop {
         if (this.rowCounter % 4 === 0) {
           this.spawnPowerUpAt(0, z + 5.5, surfaceY + 1.2, seg.id);
         }
+        continue;
+      }
+
+      // Slide-kickable 2-across and 3-across ground trooper squads with lead-in vials!
+      if (roll < 0.42 && seg.index > 1) {
+        this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.4 ? 3 : 2);
         continue;
       }
 
@@ -2262,25 +2563,27 @@ export class GameLoop {
   }
 
   private populateWebSwingSegment(seg: TrackSegment): void {
-    // Chain of Golden Swing Rings arcing across the skyscraper canyon!
+    // Chain of Golden Swing Rings arcing across the skyscraper canyon at reachable 3.8-6.0m height!
     const ringCount = 3;
     for (let i = 0; i < ringCount; i++) {
       const z = seg.startZ + 12 + i * 18;
       const lane = pickRandom(this.rng, [-1, 0, 1] as const);
-      const y = 6.2 + (i % 2 === 0 ? 1.8 : 0.4);
+      const y = i % 2 === 0 ? 5.2 + this.rng() * 0.8 : 3.8 + this.rng() * 0.9;
       const ring = this.createPickup('golden_ring', lane, z, y, seg.id, 1);
       ring.ringRadius = 2.65;
       this.pickups.push(ring);
 
       // Lead-in vial arc toward each Golden Ring.
       for (let k = 1; k <= 3; k++) {
-        this.pickups.push(this.createPickup('vial', lane, z - k * 3.0, y - 0.8 + Math.sin(k * 0.7) * 0.9, seg.id, 1));
+        this.pickups.push(this.createPickup('vial', lane, z - k * 3.0, y - 0.6 + Math.sin(k * 0.7) * 0.7, seg.id, 1));
       }
 
-      // Occasional mid-air drone hazard offset away from the ring.
+      // Occasional mid-air drone hazard offset away from the ring (4.2-5.8m).
       if (this.rng() < 0.55) {
         const hazardLane: LaneIndex = lane === 0 ? 1 : 0;
-        this.obstacles.push(this.createObstacle('drone_hover', hazardLane, z + 8, 5.4, seg.id));
+        const drone = this.createObstacle('drone_hover', hazardLane, z + 8, 0, seg.id);
+        drone.y = 4.2 + this.rng() * 1.6;
+        this.obstacles.push(drone);
       }
     }
   }
@@ -2300,14 +2603,23 @@ export class GameLoop {
   }
 
   private populateFreeFallSegment(seg: TrackSegment): void {
-    for (let z = seg.startZ + 10; z < seg.endZ - 8; z += 12) {
+    // 24m hazard-free opening runway lined with bright Portal Rings.
+    for (let z = seg.startZ + 8; z < seg.startZ + 24 && z < seg.endZ - 4; z += 8) {
+      const ringLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      const orb = this.createPickup('portal_orb', ringLane, z, 0.5, seg.id, 1);
+      orb.ringRadius = 2.4;
+      this.pickups.push(orb);
+    }
+
+    // Spawn portal_hazard strictly after seg.startZ + 24, spaced every 16m.
+    for (let z = seg.startZ + 26; z < seg.endZ - 6; z += 16) {
       const ringLane = pickRandom(this.rng, [-1, 0, 1] as const);
       const orb = this.createPickup('portal_orb', ringLane, z, 0.5, seg.id, 1);
       orb.ringRadius = 2.3;
       this.pickups.push(orb);
 
       const hazardLane: LaneIndex = ringLane === -1 ? 1 : ringLane === 1 ? 0 : -1;
-      this.obstacles.push(this.createObstacle('portal_hazard', hazardLane, z + 5, 0, seg.id));
+      this.obstacles.push(this.createObstacle('portal_hazard', hazardLane, z + 4, 0, seg.id));
     }
   }
 
@@ -2361,6 +2673,8 @@ export class GameLoop {
     let requiresSlide = false;
     let requiresJump = false;
     let requiresAttack = false;
+    let isSlideKickable = false;
+    let isAerialTarget = false;
     let hp = 1;
 
     switch (kind) {
@@ -2372,16 +2686,20 @@ export class GameLoop {
         requiresJump = true;
         break;
       case 'barrier_high':
-        height = 1.95;
-        width = 2.0;
-        depth = 0.9;
+        y = baseY + 1.05;
+        height = 1.05;
+        width = 2.15;
+        depth = 0.85;
         destructible = true;
-        requiresAttack = true;
+        requiresSlide = true;
+        requiresAttack = false;
         break;
       case 'block_full':
-        height = 2.6;
-        width = 2.15;
-        depth = 1.6;
+        height = 2.05;
+        width = 1.85;
+        depth = 1.2;
+        destructible = true;
+        isSlideKickable = true;
         break;
       case 'ac_unit':
         height = 1.5;
@@ -2405,12 +2723,13 @@ export class GameLoop {
         hp = 2;
         break;
       case 'drone_hover':
-        y = baseY + 1.05;
-        height = 1.2;
+        y = baseY + 1.15;
+        height = 1.15;
         width = 1.5;
         depth = 1.2;
         destructible = true;
         requiresAttack = true;
+        isAerialTarget = true;
         break;
       case 'laser_beam':
       case 'billboard':
@@ -2461,6 +2780,8 @@ export class GameLoop {
       requiresSlide,
       requiresJump,
       requiresAttack,
+      isSlideKickable,
+      isAerialTarget,
       hp,
       maxHp: hp,
       segmentId,

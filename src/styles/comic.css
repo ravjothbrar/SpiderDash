@@ -3,6 +3,7 @@
 :root {
   --font-comic: 'Bangers', 'Impact', 'Arial Black', 'DejaVu Sans Condensed', 'Liberation Sans', system-ui, sans-serif;
   --font-ui: 'Trebuchet MS', 'Segoe UI', 'Arial', system-ui, sans-serif;
+  --font-btn: 'Trebuchet MS', 'Segoe UI', system-ui, -apple-system, sans-serif;
 
   --ink: #111116;
   --ink-deep: #07070c;
@@ -174,35 +175,35 @@ textarea {
   justify-content: center;
   gap: 8px;
   padding: 10px 18px;
-  font-family: var(--font-comic);
-  font-weight: 900;
-  font-size: 1.12rem;
-  letter-spacing: 0.04em;
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 1.02rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink);
   background: var(--paper);
   border: var(--border-ink);
   box-shadow: var(--shadow-ink);
-  transform: skewX(-8deg);
+  text-shadow: none;
   transition: transform 90ms ease, box-shadow 90ms ease, background 120ms ease;
   text-decoration: none;
-  line-height: 1;
+  line-height: 1.1;
   white-space: nowrap;
 }
 
 .comic-btn > span,
 .comic-btn > svg,
 .comic-btn > .comic-unskew {
-  transform: skewX(8deg);
+  transform: none;
 }
 
 .comic-btn:hover:not(:disabled) {
-  transform: skewX(-8deg) translate(-2px, -2px);
+  transform: translate(-2px, -2px);
   box-shadow: 6px 6px 0 var(--ink);
 }
 
 .comic-btn:active:not(:disabled) {
-  transform: skewX(-8deg) translate(2px, 2px);
+  transform: translate(2px, 2px);
   box-shadow: 1px 1px 0 var(--ink);
 }
 
@@ -215,31 +216,37 @@ textarea {
 .comic-btn-red {
   background: var(--spidey-red);
   color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
 }
 
 .comic-btn-yellow {
   background: var(--comic-yellow);
   color: var(--ink);
+  text-shadow: none;
 }
 
 .comic-btn-blue {
   background: var(--comic-blue);
   color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
 }
 
 .comic-btn-green {
   background: var(--comic-green);
   color: var(--ink);
+  text-shadow: none;
 }
 
 .comic-btn-dark {
   background: #1c1d2e;
   color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
 }
 
 .comic-btn-purple {
   background: var(--comic-purple);
   color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
 }
 
 .comic-btn-straight {
@@ -264,10 +271,12 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
-  font-family: var(--font-comic);
+  padding: 4px 11px;
+  font-family: var(--font-btn);
+  font-weight: 800;
   font-size: 0.78rem;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
+  line-height: 1.15;
   text-transform: uppercase;
   border: 2px solid var(--ink);
   box-shadow: 2px 2px 0 var(--ink);
@@ -366,22 +375,26 @@ textarea {
 }
 
 .sd-issue-num {
-  font-family: var(--font-comic);
-  font-size: 0.85rem;
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
   background: var(--ink);
   color: var(--comic-yellow);
   padding: 2px 6px;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
 .sd-issue-title {
-  font-family: var(--font-comic);
-  font-size: 0.9rem;
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.82rem;
+  letter-spacing: 0.05em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 155px;
+  max-width: 165px;
 }
 
 .sd-progress-rail {
@@ -1177,13 +1190,15 @@ textarea {
   transform: translateX(-50%) skewX(-8deg);
   z-index: 16;
   padding: 6px 16px;
-  background: rgba(17, 17, 22, 0.88);
+  background: rgba(17, 17, 22, 0.9);
   color: var(--paper);
   border: 2.5px solid var(--comic-yellow);
   box-shadow: 3px 3px 0 var(--ink);
-  font-family: var(--font-comic);
-  font-size: 0.86rem;
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.8rem;
   letter-spacing: 0.05em;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
   white-space: nowrap;
   pointer-events: none;
   animation: fadeOutAfter 4200ms ease forwards;
@@ -1206,13 +1221,69 @@ textarea {
   color: #fff;
   border: 3px solid var(--ink);
   box-shadow: 4px 4px 0 var(--ink);
-  font-family: var(--font-comic);
-  font-size: 1.05rem;
-  letter-spacing: 0.08em;
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.96rem;
+  letter-spacing: 0.06em;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
   pointer-events: none;
 }
 
 .sd-portal-banner > span {
+  display: inline-block;
+  transform: skewX(10deg);
+}
+
+/* Top-center instructional ribbon for mode/tunnel entry (stacked inside .sd-hud-topcenter) */
+.sd-mode-entry-banner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 6px 18px;
+  background: #101325;
+  color: var(--paper);
+  border: 3px solid var(--comic-yellow);
+  box-shadow: 0 0 0 2px var(--ink), 4px 4px 0 var(--ink);
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: clamp(0.82rem, 1.75vw, 1rem);
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  text-align: center;
+  text-transform: uppercase;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+  animation: modeRibbonIn 280ms cubic-bezier(0.22, 1.45, 0.36, 1) both;
+}
+
+/* Celebratory slanted comic pop banner for distance milestones (e.g., 500 METERS) */
+.sd-milestone-banner {
+  position: fixed;
+  top: 29%;
+  left: 50%;
+  transform: translateX(-50%) skewX(-10deg) rotate(-2deg);
+  z-index: 19;
+  padding: 10px 30px;
+  background: linear-gradient(180deg, var(--comic-yellow-bright) 0%, var(--comic-yellow) 100%);
+  color: var(--ink);
+  border: 4px solid var(--ink);
+  box-shadow: 7px 7px 0 var(--ink);
+  font-family: var(--font-btn);
+  font-weight: 900;
+  font-size: clamp(1.55rem, 4.2vw, 2.55rem);
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-align: center;
+  text-transform: uppercase;
+  text-shadow: none;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: milestonePop 340ms cubic-bezier(0.18, 1.55, 0.32, 1) both;
+}
+
+.sd-milestone-banner > span {
   display: inline-block;
   transform: skewX(10deg);
 }
@@ -1839,17 +1910,175 @@ textarea {
 }
 
 .sd-stat-label {
-  font-family: var(--font-comic);
-  font-size: 0.78rem;
-  color: #555068;
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.76rem;
+  color: #46415c;
   letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .sd-stat-val {
-  font-family: var(--font-comic);
-  font-size: 1.5rem;
-  line-height: 1;
+  font-family: var(--font-btn);
+  font-weight: 900;
+  font-size: 1.48rem;
+  line-height: 1.05;
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.sd-summary-card {
+  padding: 22px 24px;
+  gap: 14px;
+}
+
+.sd-summary-header {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+.sd-summary-pill {
+  font-size: 0.84rem;
+  padding: 5px 14px;
+}
+
+.sd-summary-pill.is-victory {
+  background: var(--comic-green);
+  color: var(--ink);
+  text-shadow: none;
+}
+
+.sd-summary-pill.is-defeat {
+  background: var(--spidey-red);
+  color: #ffffff;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
+}
+
+.sd-summary-title {
+  font-family: var(--font-btn);
+  font-weight: 900;
+  font-size: clamp(2.1rem, 5vw, 2.75rem);
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+.sd-summary-title.is-victory {
+  color: var(--comic-yellow);
+}
+
+.sd-summary-title.is-defeat {
+  color: var(--spidey-red);
+}
+
+.sd-summary-reason {
+  max-width: 100%;
+  padding: 6px 12px;
+  background: #fff0f2;
+  color: #8b0d1e;
+  border: 2.5px solid var(--spidey-red);
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.85rem;
+  letter-spacing: 0.05em;
+  line-height: 1.3;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.sd-summary-stars {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.sd-unlock-title {
+  font-family: var(--font-btn);
+  font-weight: 900;
+  font-size: 0.98rem;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  text-transform: uppercase;
+}
+
+.sd-unlock-sub {
+  font-family: var(--font-btn);
+  font-weight: 700;
+  font-size: 0.84rem;
+  color: #163b10;
+}
+
+.sd-summary-stats .sd-stat-tile.is-new-best {
+  background: #fff3a1;
+}
+
+.sd-summary-stat-label {
+  font-family: var(--font-btn);
+  font-weight: 800;
+  font-size: 0.75rem;
+  letter-spacing: 0.07em;
+  color: #3f3a54;
+}
+
+.sd-summary-stat-val {
+  font-family: var(--font-btn);
+  font-weight: 900;
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sd-summary-rewards {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 10px 14px;
+  background: #19162e;
+  color: #ffffff;
+  border: 3px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+  font-family: var(--font-btn);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.72);
+}
+
+.sd-summary-rewards-label {
+  font-size: 0.92rem;
+  color: var(--comic-yellow);
+  text-transform: uppercase;
+}
+
+.sd-summary-reward-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+.sd-summary-reward-item.is-iso {
+  color: #f7b2ff;
+}
+
+.sd-summary-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.sd-summary-primary-btn {
+  grid-column: span 2;
+  font-size: 1.14rem;
+  padding: 13px 18px;
+}
+
+.sd-summary-span-full {
+  grid-column: span 2;
 }
 
 .sd-setting-row {
@@ -2014,6 +2243,32 @@ textarea {
   }
 }
 
+@keyframes modeRibbonIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes milestonePop {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) skewX(-12deg) rotate(-5deg) scale(0.55);
+  }
+  65% {
+    opacity: 1;
+    transform: translateX(-50%) skewX(-10deg) rotate(-1.5deg) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) skewX(-10deg) rotate(-2deg) scale(1);
+  }
+}
+
 /* ===========================
    RESPONSIVE: Tablet & Portrait Mobile (390x844!)
    =========================== */
@@ -2080,8 +2335,9 @@ textarea {
   }
 
   .sd-title-actions .comic-btn {
-    padding: 10px 10px;
-    font-size: 0.96rem;
+    padding: 10px 6px;
+    font-size: 0.84rem;
+    letter-spacing: 0.03em;
   }
 
   .sd-title-actions .comic-btn-primary-wide {
@@ -2282,5 +2538,47 @@ textarea {
     margin-top: calc(226px + var(--safe-top));
     font-size: 1.15rem;
     padding: 5px 16px;
+  }
+
+  .sd-mode-entry-banner {
+    font-size: 0.76rem;
+    padding: 5px 12px;
+    max-width: 92vw;
+  }
+
+  .sd-milestone-banner {
+    top: 35%;
+    padding: 8px 20px;
+    max-width: 90vw;
+    font-size: clamp(1.35rem, 6.2vw, 1.95rem);
+    white-space: normal;
+  }
+
+  .sd-summary-card {
+    padding: 16px 16px;
+    gap: 11px;
+  }
+
+  .sd-summary-title {
+    font-size: 2rem;
+  }
+
+  .sd-summary-reason {
+    font-size: 0.78rem;
+    padding: 5px 10px;
+  }
+
+  .sd-summary-stat-val {
+    font-size: 1.28rem;
+  }
+
+  .sd-summary-rewards {
+    gap: 10px;
+    padding: 8px 10px;
+  }
+
+  .sd-summary-primary-btn {
+    font-size: 1.04rem;
+    padding: 12px 14px;
   }
 }

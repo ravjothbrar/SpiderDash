@@ -226,6 +226,58 @@ def clip_motion_metrics(gltf: dict[str, Any], bin_data: bytes, anim: dict[str, A
     return max_t, max_range, len(channels)
 
 
+def _quat_to_mat3(q: np.ndarray) -> np.ndarray:
+    """Convert glTF [x, y, z, w] quaternion to 3x3 rotation matrix."""
+    x, y, z, w = q / max(float(np.linalg.norm(q)), 1e-12)
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _check_flip_final_orientation(
+    gltf: dict[str, Any],
+    bin_data: bytes,
+    anim: dict[str, Any],
+    tol_deg: float = 1.0,
+) -> tuple[dict[str, dict[str, float]], list[str]]:
+    """Verify flip clip ends with Root/Hips/GliderRoot yaw and roll within ±tol_deg of 0°."""
+    nodes = gltf.get("nodes", [])
+    samplers = anim.get("samplers", [])
+    report: dict[str, dict[str, float]] = {}
+    errs: list[str] = []
+    target_names = ("Root", "Hips", "GliderRoot")
+    for ch in anim.get("channels", []):
+        if ch.get("target", {}).get("path") != "rotation":
+            continue
+        node_idx = ch["target"]["node"]
+        node = nodes[node_idx]
+        name = node.get("name", "")
+        if name not in target_names:
+            continue
+        samp = samplers[ch["sampler"]]
+        v_arr = read_accessor(gltf, bin_data, samp["output"]).astype(np.float64)
+        if len(v_arr) == 0 or not np.isfinite(v_arr).all():
+            errs.append(f"flip_nan_end:{name}")
+            continue
+        q_rest = np.array(node.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64)
+        q_end = v_arr[-1]
+        r_delta = _quat_to_mat3(q_end) @ _quat_to_mat3(q_rest).T
+        fwd = r_delta @ np.array([0.0, 0.0, 1.0])
+        up = r_delta @ np.array([0.0, 1.0, 0.0])
+        yaw = float(np.degrees(np.arctan2(fwd[0], fwd[2])))
+        pitch = float(np.degrees(np.arctan2(-fwd[1], np.hypot(fwd[0], fwd[2]))))
+        roll = float(np.degrees(np.arctan2(-up[0], up[1])))
+        report[name] = {"yaw": round(yaw, 3), "pitch": round(pitch, 3), "roll": round(roll, 3)}
+        if abs(yaw) > tol_deg or abs(roll) > tol_deg:
+            errs.append(f"flip_end_orientation:{name}(yaw={yaw:.2f},pitch={pitch:.2f},roll={roll:.2f})")
+    return report, errs
+
+
 def audit_file(
     path: Path,
     *,
@@ -389,6 +441,11 @@ def audit_file(
     if static_clips and not allow_static_clips:
         errors.append(f"static_clips:{static_clips}")
 
+    flip_end: dict[str, dict[str, float]] = {}
+    if "flip" in anim_map:
+        flip_end, flip_errs = _check_flip_final_orientation(gltf, bin_data, anim_map["flip"], tol_deg=1.0)
+        errors.extend(flip_errs)
+
     # Materials & Textures
     materials = gltf.get("materials", [])
     mat_reports: list[dict[str, Any]] = []
@@ -444,6 +501,7 @@ def audit_file(
         "joints_count": len(joint_names),
         "clips_count": len(anim_map),
         "clip_durations": clip_durations,
+        "flip_end_deg": flip_end,
         "materials": mat_reports,
         "errors": errors,
         "warnings": warnings,

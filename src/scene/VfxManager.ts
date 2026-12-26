@@ -12,7 +12,9 @@ export type BurstKind =
   | 'portal_warp'
   | 'punch_impact'
   | 'ring_burst'
-  | 'dust_land';
+  | 'dust_land'
+  | 'slide_sparks'
+  | 'enemy_knockback';
 
 /** Parameters updating the active character-themed web/energy tether. */
 export interface TetherUpdateOptions {
@@ -454,6 +456,16 @@ export class VfxManager {
       case 'dust_land':
         this.spawnSparks(position, count ?? 6, colorOverride ?? '#e8dec8', 3.8, 0.32);
         break;
+      case 'slide_sparks':
+        this.spawnSlideSparks(position, count ?? 6, colorOverride ?? '#ffbe30', '#fff8d6');
+        break;
+      case 'enemy_knockback':
+        this.spawnDebris(position, count ?? 10, colorOverride ?? '#3b4454', '#c42336', 0.92, 9.8, 25, 0.58);
+        this.spawnSparks(position, 9, '#ffe838', 10.5, 0.3);
+        this.spawnSparks(position, 6, '#ff3344', 11.5, 0.28);
+        this.spawnSparks(position, 5, '#ffffff', 9.0, 0.22);
+        this.emitShockwave(position, '#ffdf38', 2.8, 0.24);
+        break;
     }
   }
 
@@ -560,6 +572,44 @@ export class VfxManager {
       p.mesh.scale.setScalar(p.baseScale);
       const mat = p.mesh.material as THREE.MeshBasicMaterial;
       mat.color.set(color);
+      mat.opacity = 1;
+      p.mesh.visible = true;
+      spawned++;
+    }
+  }
+
+  private spawnSlideSparks(
+    pos: { x: number; y: number; z: number },
+    count: number,
+    colorA: string,
+    colorB: string,
+  ): void {
+    let spawned = 0;
+    for (let i = 0; i < this.sparkPool.length && spawned < count; i++) {
+      const p = this.sparkPool[i];
+      if (p.active) continue;
+      p.active = true;
+      p.age = 0;
+      p.life = 0.16 + Math.random() * 0.12;
+      p.gravity = 9.5;
+      p.baseScale = 0.42 + Math.random() * 0.3;
+
+      p.vx = (Math.random() - 0.5) * 2.8;
+      p.vy = 0.8 + Math.random() * 2.1;
+      // Trail backward low along the deck opposite hero travel direction (-Z).
+      p.vz = 2.8 + Math.random() * 4.2;
+      p.rx = 0;
+      p.ry = 0;
+      p.rz = (Math.random() - 0.5) * 14;
+
+      p.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.52,
+        pos.y + 0.06 + Math.random() * 0.14,
+        pos.z + 0.18 + Math.random() * 0.32,
+      );
+      p.mesh.scale.setScalar(p.baseScale);
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.set(spawned % 3 === 0 ? colorB : colorA);
       mat.opacity = 1;
       p.mesh.visible = true;
       spawned++;

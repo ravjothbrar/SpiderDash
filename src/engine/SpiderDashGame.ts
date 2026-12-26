@@ -109,6 +109,10 @@ export class SpiderDashGame implements GameHostAdapter {
   private lastScreen: GameScreenState = 'menu';
   private lastDimension: DimensionId = TITLE_DIMENSION;
   private prevBossSpawnDist = 0;
+  private prevAirborne = false;
+  private slideSparkAccum = 0.08;
+  private tunnelCamBlend = 0;
+  private pendingSnapCamera = false;
 
   private rafId: number | null = null;
   private lastRafMs = 0;
@@ -240,6 +244,9 @@ export class SpiderDashGame implements GameHostAdapter {
     this.pendingBossHit = null;
     this.attackTetherTimer = 0;
     this.speedLineBoost = 0;
+    this.prevAirborne = false;
+    this.slideSparkAccum = 0.08;
+    this.tunnelCamBlend = 0;
     this.clearBossInstance();
 
     this.preloadSquadAndIssue(issueNumber);
@@ -257,12 +264,14 @@ export class SpiderDashGame implements GameHostAdapter {
     this.pendingBossHit = null;
     this.attackTetherTimer = 0;
     this.speedLineBoost = 0;
+    this.prevAirborne = false;
+    this.slideSparkAccum = 0.08;
+    this.tunnelCamBlend = 0;
     this.clearBossInstance();
 
-    const startDim = dimension ?? TITLE_DIMENSION;
     void this.rigManager.preload([...this.save.activeSquad, 'green_goblin']);
     this.menuView = 'menu';
-    this.gameLoop.startUnlimited(startDim);
+    this.gameLoop.startUnlimited(dimension);
     this.syncMusicMode(this.gameLoop.getHudSnapshot());
     this.syncLoopRunning();
   }
@@ -290,6 +299,9 @@ export class SpiderDashGame implements GameHostAdapter {
     this.city.clearSegments();
     this.attackTetherTimer = 0;
     this.speedLineBoost = 0;
+    this.prevAirborne = false;
+    this.slideSparkAccum = 0.08;
+    this.tunnelCamBlend = 0;
     this.menuView = 'menu';
     this.titleYaw = 0;
     this.titlePreviewId = this.save.activeSquad[0] ?? 'miles_morales';
@@ -670,7 +682,9 @@ export class SpiderDashGame implements GameHostAdapter {
         this.processBossEvents(events, true, hasShield);
       }
 
-      this.syncVisuals(rawDt, false);
+      const snap = this.pendingSnapCamera;
+      this.pendingSnapCamera = false;
+      this.syncVisuals(rawDt, snap);
       this.renderer?.render();
 
       this.rafId = requestAnimationFrame(tick);
@@ -715,6 +729,9 @@ export class SpiderDashGame implements GameHostAdapter {
     } else if (next === 'playing' && prev === 'menu') {
       this.ensureHeroInstance(this.gameLoop.getHudSnapshot().activeCharacterId);
     } else if (next === 'menu' || next === 'story_map') {
+      if (prev !== 'menu' && prev !== 'story_map') {
+        this.pendingSnapCamera = true;
+      }
       this.applyDimensionInstant(TITLE_DIMENSION);
       this.ensureHeroInstance(this.titlePreviewId);
     }
@@ -811,7 +828,16 @@ export class SpiderDashGame implements GameHostAdapter {
         this.renderer?.addShake(0.14, 0.16);
         break;
       case 'smash':
-        if (evt.obstacleKind === 'turret_blue') {
+        if (evt.reason === 'slide_kick' || evt.reason === 'aerial_kick') {
+          this.audio.playSmash();
+          this.vfx.emitBurst(
+            'enemy_knockback',
+            scenePos,
+            14,
+            evt.reason === 'slide_kick' ? '#ffd43b' : '#48f0ff',
+          );
+          this.renderer?.addShake(0.28, 0.22);
+        } else if (evt.obstacleKind === 'turret_blue') {
           this.audio.playGauntletSmash();
           this.vfx.emitBurst('electric_blue', scenePos, 12);
           this.renderer?.addShake(0.3, 0.24);
@@ -974,8 +1000,9 @@ export class SpiderDashGame implements GameHostAdapter {
     );
 
     // 3. Sync world obstacles, pickups, and live boss projectiles (visual-only overlay).
+    const boost2xActive = hud.activePowerUps.some((p) => p.type === 'boost2x');
     if (onMenu) {
-      this.entities.sync([], [], this.elapsedSec, 2.6, -1, 0);
+      this.entities.sync([], [], this.elapsedSec, 2.6, -1, 0, false);
       this.entities.syncBossTelegraph(null, 0, 0, 2.6, -1, this.elapsedSec);
     } else {
       this.buildCombinedObstacles(world.obstacles, world.distance);
@@ -986,6 +1013,7 @@ export class SpiderDashGame implements GameHostAdapter {
         2.6,
         -1,
         world.distance,
+        boost2xActive,
       );
       this.entities.syncBossTelegraph(hud.boss, 0, phys.lastGroundY, 2.6, -1, this.elapsedSec);
     }
@@ -996,6 +1024,8 @@ export class SpiderDashGame implements GameHostAdapter {
     const hero = this.heroInstance;
     if (hero) {
       if (onMenu) {
+        this.prevAirborne = false;
+        this.slideSparkAccum = 0.08;
         this.titleYaw += dt * TITLE_TURNTABLE_RAD_PER_SEC;
         hero.root.position.set(0, 0, 0);
         hero.root.rotation.set(0, this.titleYaw, 0);
@@ -1011,6 +1041,12 @@ export class SpiderDashGame implements GameHostAdapter {
         hero.root.position.set(px, py, 0);
         hero.root.rotation.set(0, Math.PI, 0);
 
+        const wasAirborne = this.prevAirborne;
+        this.prevAirborne = phys.isAirborne;
+        if (wasAirborne && !phys.isAirborne && hud.screen !== 'paused' && hud.screen !== 'gameover') {
+          hero.triggerLandingSquash();
+        }
+
         const targetX = laneToX(phys.targetLane);
         const bankRoll = clamp((targetX - px) * 0.16, -0.34, 0.34);
         const activeClip =
@@ -1021,7 +1057,7 @@ export class SpiderDashGame implements GameHostAdapter {
               : this.gameLoop.getActiveClip();
 
         let leanForward = 0.12;
-        if (activeClip === 'idle' || activeClip === 'ko') leanForward = 0;
+        if (activeClip === 'slide' || activeClip === 'flip' || activeClip === 'idle' || activeClip === 'ko') leanForward = 0;
         else if (activeClip === 'fast_fall') leanForward = 0.38;
         else if (activeClip === 'free_fall') leanForward = 0.45;
         else if (activeClip === 'web_swing') leanForward = 0.22;
@@ -1046,8 +1082,18 @@ export class SpiderDashGame implements GameHostAdapter {
         const ringOpacity = isMidAirMode ? 0 : clamp(1 - altAboveDeck / 3.2, 0, 1);
         hero.setInvulnerableFlash(hud.invulnerable && hud.screen === 'playing', ringOpacity);
 
-        const clipSpeed = activeClip === 'run' ? 1 + hud.speedRatio * 0.35 : 1.0;
+        const clipSpeed = activeClip === 'run' ? clamp(phys.speed / 22, 0.78, 1.48) : 1.0;
         hero.playClip(activeClip, { speed: clipSpeed });
+
+        if (phys.isSliding && !phys.isAirborne && hud.screen === 'playing') {
+          this.slideSparkAccum += dt;
+          if (this.slideSparkAccum >= 0.08) {
+            this.slideSparkAccum = 0;
+            this.vfx.emitBurst('slide_sparks', { x: phys.x, y: phys.y + 0.12, z: 0 }, 5);
+          }
+        } else {
+          this.slideSparkAccum = 0.08;
+        }
       }
       if (hud.screen !== 'paused') {
         hero.update(dt, this.elapsedSec);
@@ -1094,7 +1140,7 @@ export class SpiderDashGame implements GameHostAdapter {
       const tetherColor = this.getTetherColor(charDef.traversalStyle, charDef.webColor);
       const handPos = this.getHeroHandWorldPos(hero, phys.x, phys.y);
 
-      const isSwinging = phys.isSwinging || (phys.runMode === 'web_swing' && phys.isAirborne);
+      const isSwinging = phys.isSwinging;
       const isTagging = hud.screen === 'tag_in';
       const isAttacking = this.attackTetherTimer > 0 || hud.isAttacking || hud.screen === 'boss_flurry';
 
@@ -1161,6 +1207,23 @@ export class SpiderDashGame implements GameHostAdapter {
       elapsedSec: this.elapsedSec,
       snap: snapCamera,
     });
+    const activeSeg = !onMenu
+      ? world.segments.find((s) => world.distance >= s.startZ && world.distance < s.endZ)
+      : undefined;
+    const inTunnel = Boolean(
+      activeSeg &&
+        activeSeg.mode === 'rooftop' &&
+        activeSeg.environmentStyle === 'indoor_tunnel' &&
+        camMode === 'rooftop',
+    );
+    const targetTunnelBlend = inTunnel ? 1 : 0;
+    this.tunnelCamBlend = snapCamera || onMenu
+      ? targetTunnelBlend
+      : this.tunnelCamBlend + (targetTunnelBlend - this.tunnelCamBlend) * Math.min(1, dt * 4.5);
+    if (this.tunnelCamBlend > 0.001) {
+      this.renderer.camera.position.y -= this.tunnelCamBlend * 0.95;
+      this.renderer.camera.rotateX(this.tunnelCamBlend * 0.055);
+    }
   }
 
   private getTetherColor(style: string, fallbackHex: string): string {

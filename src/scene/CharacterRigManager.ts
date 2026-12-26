@@ -39,6 +39,7 @@ export interface CharacterInstance {
   setSpiderSenseVisible(visible: boolean, intensity?: number, color?: 'yellow' | 'red'): void;
   setOutlineVisible(visible: boolean): void;
   setInvulnerableFlash(active: boolean, ringOpacity?: number): void;
+  triggerLandingSquash(): void;
   getBoneWorldPosition(boneName: string, target: THREE.Vector3): boolean;
   update(dt: number, elapsedSec?: number): void;
   dispose(): void;
@@ -59,6 +60,24 @@ const LOOPING_CLIPS = new Set<string>([
   'flurry',
   'boss_hover',
 ]);
+
+/** Snappy fades for reactive moves, smooth fades for locomotion loops. */
+const CLIP_FADE_SEC: Partial<Record<ClipName, number>> = {
+  dodge_left: 0.07,
+  dodge_right: 0.07,
+  air_dodge_left: 0.07,
+  air_dodge_right: 0.07,
+  slide: 0.07,
+  jump: 0.07,
+  attack: 0.07,
+  run: 0.18,
+  web_swing: 0.18,
+  idle: 0.18,
+  wall_crawl: 0.18,
+  free_fall: 0.18,
+};
+
+const SQUASH_DURATION_SEC = 0.18;
 
 const BONE_ALIASES: Record<string, string[]> = {
   LeftHand: ['LeftHand', 'mixamorigLeftHand', 'mixamorig:LeftHand', 'hand_l', 'l_hand'],
@@ -541,6 +560,8 @@ class ManagedCharacterInstance implements CharacterInstance {
   private headYaw = 0;
   private headPitch = 0;
   private animClock = 0;
+  private squashTimer = 0;
+  private readonly baseModelScale = new THREE.Vector3(1, 1, 1);
 
   constructor(id: CharacterId, outlineVisible: boolean) {
     this.id = id;
@@ -743,7 +764,7 @@ class ManagedCharacterInstance implements CharacterInstance {
     if (!action) return;
 
     const isLoop = opts?.loop ?? LOOPING_CLIPS.has(name);
-    const fadeSec = opts?.fadeSec ?? 0.11;
+    const fadeSec = opts?.fadeSec ?? CLIP_FADE_SEC[name] ?? 0.11;
     const speed = opts?.speed ?? 1.0;
 
     if (this.activeAction === action && !opts?.forceRestart) {
@@ -812,6 +833,13 @@ class ManagedCharacterInstance implements CharacterInstance {
     }
   }
 
+  triggerLandingSquash(): void {
+    if (this.squashTimer <= 0) {
+      this.baseModelScale.copy(this.modelRoot.scale);
+    }
+    this.squashTimer = SQUASH_DURATION_SEC;
+  }
+
   getBoneWorldPosition(boneName: string, target: THREE.Vector3): boolean {
     let bone: THREE.Object3D | null = null;
     if (boneName === 'LeftHand') bone = this.leftHandBone;
@@ -850,6 +878,25 @@ class ManagedCharacterInstance implements CharacterInstance {
     const k = 1 - Math.exp(-safeDt * 14);
     this.modelRoot.rotation.x += (this.leanForward - this.modelRoot.rotation.x) * k;
     this.modelRoot.rotation.z += (this.bankRoll - this.modelRoot.rotation.z) * k;
+
+    // Damped landing squash spring (0.18s): y -> 0.86, x/z -> 1.08, then cleanly back to base scale.
+    if (this.squashTimer > 0) {
+      this.squashTimer = Math.max(0, this.squashTimer - safeDt);
+      if (this.squashTimer <= 0) {
+        this.modelRoot.scale.copy(this.baseModelScale);
+      } else {
+        const u = 1 - this.squashTimer / SQUASH_DURATION_SEC;
+        const wave = Math.cos(u * Math.PI * 1.5) * (1 - u * u) * Math.exp(-1.6 * u);
+        const sy = 1 - 0.14 * wave;
+        const sxz = 1 + 0.08 * wave;
+        this.modelRoot.scale.set(
+          this.baseModelScale.x * sxz,
+          this.baseModelScale.y * sy,
+          this.baseModelScale.z * sxz,
+        );
+      }
+    }
+
     if (this.headBone && !this.loaded) {
       this.headBone.rotation.y = this.headYaw;
       this.headBone.rotation.x = this.headPitch;

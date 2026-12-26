@@ -16,6 +16,11 @@ interface RooftopTextures {
   wallCrawlFacade: THREE.CanvasTexture;
   billboardSets: Record<BillboardSetKey, THREE.CanvasTexture[]>;
   rampDeck: THREE.CanvasTexture;
+  tunnelDeck: THREE.CanvasTexture;
+  tunnelWall: THREE.CanvasTexture;
+  blastDoor: THREE.CanvasTexture;
+  blastHeader: THREE.CanvasTexture;
+  curbHazard: THREE.CanvasTexture;
 }
 
 interface PooledBuilding {
@@ -42,12 +47,42 @@ interface PooledCar {
   isFlying: boolean;
 }
 
+interface BlastDoorRefs {
+  group: THREE.Group;
+  leftLeaf: THREE.Object3D;
+  rightLeaf: THREE.Object3D;
+  warnBeacon: THREE.Object3D;
+  openBeacon: THREE.Object3D;
+  closedX: number;
+  openOffset: number;
+  doorLogicalOffset: number;
+}
+
+interface ExitPortalRefs {
+  group: THREE.Group;
+  outerRing: THREE.Mesh;
+  innerRing: THREE.Mesh;
+}
+
+interface PopPropRef {
+  obj: THREE.Object3D;
+  tx: number;
+  ty: number;
+  tz: number;
+}
+
 interface SegmentMeshEntry {
   key: string;
   group: THREE.Group;
   lastUsedFrame: number;
   propsSeed: number;
   mode: TrackSegment['mode'];
+  environmentStyle: 'rooftop' | 'indoor_tunnel';
+  rooftopPropsGroup: THREE.Group | null;
+  tunnelGroup: THREE.Group | null;
+  blastDoor: BlastDoorRefs | null;
+  exitPortal: ExitPortalRefs | null;
+  popProps: PopPropRef[];
 }
 
 const SKY_RADIUS = 320;
@@ -56,6 +91,34 @@ const BUILDING_POOL_COUNT = 34;
 const CAR_COUNT = 34;
 const PORTAL_RING_COUNT = 12;
 const WEATHER_COUNT = 220;
+
+/** Elastic ease-out curve peaking around ~1.07 overshoot. */
+function backOutOvershoot(t: number): number {
+  const c1 = 1.38;
+  const c3 = c1 + 1;
+  const x = t - 1;
+  return 1 + c3 * x * x * x + c1 * x * x;
+}
+
+/** Dimension-harmonized glowing vat & accent colors for enclosed tunnel segments. */
+function getTunnelVatColors(id: DimensionId): { liquid: string; emissive: string; accent: string } {
+  switch (id) {
+    case 'oscorp_reactor':
+      return { liquid: '#39ff6a', emissive: '#1fe855', accent: '#39ff6a' };
+    case 'midtown_skybridges':
+      return { liquid: '#39ff6a', emissive: '#19d65c', accent: '#00d9ff' };
+    case 'brooklyn_sunset':
+      return { liquid: '#5eff4a', emissive: '#35d936', accent: '#ffb82e' };
+    case 'earth65_watercolor':
+      return { liquid: '#48f0ff', emissive: '#00bfff', accent: '#ff4fae' };
+    case 'mumbattan_festival':
+      return { liquid: '#ffe14d', emissive: '#ffb800', accent: '#00d9ff' };
+    case 'times_square_storm':
+      return { liquid: '#39ff6a', emissive: '#22d955', accent: '#ff9d1c' };
+    case 'nueva_york_2099':
+      return { liquid: '#ff2b4a', emissive: '#e01235', accent: '#00e5ff' };
+  }
+}
 
 /** Deterministic PRNG (Mulberry32) so rooftop props stay consistent per segment seed. */
 function makeRng(seed: number): () => number {
@@ -500,6 +563,192 @@ function createComicTextures(): RooftopTextures {
     ny2099: billboardSetSpecs.ny2099.map(makeBillboardTex),
   };
 
+  // 6. Metallic industrial indoor reactor tunnel deck plating.
+  const [tdC, tdCtx] = makeCanvas(512, 512);
+  if (tdCtx) {
+    tdCtx.fillStyle = '#2d3747';
+    tdCtx.fillRect(0, 0, 512, 512);
+    const cols = 4;
+    const rows = 4;
+    const pw = 512 / cols;
+    const ph = 512 / rows;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        tdCtx.fillStyle = (x + y) % 2 === 0 ? '#364354' : '#2a3444';
+        tdCtx.fillRect(x * pw + 2, y * ph + 2, pw - 4, ph - 4);
+        // Brushed metallic highlight bevel.
+        tdCtx.fillStyle = 'rgba(180,225,255,0.12)';
+        tdCtx.fillRect(x * pw + 4, y * ph + 4, pw - 8, 6);
+        // Subtle diamond-plate ribbing.
+        tdCtx.fillStyle = 'rgba(200,225,245,0.08)';
+        for (let dy = 24; dy < ph - 16; dy += 24) {
+          tdCtx.fillRect(x * pw + 18, y * ph + dy, pw - 36, 3);
+        }
+        tdCtx.strokeStyle = '#111621';
+        tdCtx.lineWidth = 3;
+        tdCtx.strokeRect(x * pw + 1.5, y * ph + 1.5, pw - 3, ph - 3);
+        for (const [rx, ry] of [
+          [11, 11],
+          [pw - 11, 11],
+          [11, ph - 11],
+          [pw - 11, ph - 11],
+        ]) {
+          tdCtx.fillStyle = '#1b2230';
+          tdCtx.beginPath();
+          tdCtx.arc(x * pw + rx, y * ph + ry, 3.2, 0, Math.PI * 2);
+          tdCtx.fill();
+        }
+      }
+    }
+    // Crisp high-contrast lane guide strips.
+    tdCtx.fillStyle = 'rgba(130, 255, 195, 0.45)';
+    tdCtx.fillRect(166, 0, 9, 512);
+    tdCtx.fillRect(337, 0, 9, 512);
+    // Caution side border stripes.
+    tdCtx.fillStyle = '#ffd019';
+    tdCtx.fillRect(0, 0, 22, 512);
+    tdCtx.fillRect(490, 0, 22, 512);
+    tdCtx.fillStyle = '#141721';
+    for (let y = 0; y < 512; y += 36) {
+      tdCtx.fillRect(0, y, 22, 16);
+      tdCtx.fillRect(490, y + 14, 22, 16);
+    }
+  }
+
+  // 7. Laboratory reactor corridor bulkhead wall plating.
+  const [twC, twCtx] = makeCanvas(512, 512);
+  if (twCtx) {
+    twCtx.fillStyle = '#1f2936';
+    twCtx.fillRect(0, 0, 512, 512);
+    for (let x = 0; x < 512; x += 128) {
+      twCtx.fillStyle = (x / 128) % 2 === 0 ? '#263242' : '#1d2734';
+      twCtx.fillRect(x + 4, 8, 120, 496);
+      twCtx.fillStyle = 'rgba(165,220,255,0.1)';
+      twCtx.fillRect(x + 8, 12, 14, 488);
+      twCtx.strokeStyle = '#0e131c';
+      twCtx.lineWidth = 4;
+      twCtx.strokeRect(x + 4, 8, 120, 496);
+    }
+    // Horizontal structural seam beams.
+    twCtx.fillStyle = '#151c26';
+    twCtx.fillRect(0, 120, 512, 18);
+    twCtx.fillRect(0, 360, 512, 18);
+    // Lower hazard band.
+    twCtx.fillStyle = '#ffcb1f';
+    twCtx.fillRect(0, 456, 512, 42);
+    twCtx.fillStyle = '#141721';
+    for (let x = -48; x < 560; x += 48) {
+      twCtx.beginPath();
+      twCtx.moveTo(x, 456);
+      twCtx.lineTo(x + 22, 456);
+      twCtx.lineTo(x + 52, 498);
+      twCtx.lineTo(x + 30, 498);
+      twCtx.closePath();
+      twCtx.fill();
+    }
+    twCtx.strokeStyle = '#0e131c';
+    twCtx.lineWidth = 5;
+    twCtx.strokeRect(0, 456, 512, 42);
+  }
+
+  // 8. Heavy armored OSCORP 10A blast door leaf.
+  const [bdC, bdCtx] = makeCanvas(512, 512);
+  if (bdCtx) {
+    bdCtx.fillStyle = '#33404f';
+    bdCtx.fillRect(0, 0, 512, 512);
+    // Recessed armored plate panels.
+    bdCtx.fillStyle = '#283342';
+    bdCtx.fillRect(28, 32, 456, 170);
+    bdCtx.fillRect(28, 226, 456, 160);
+    bdCtx.strokeStyle = '#10141e';
+    bdCtx.lineWidth = 8;
+    bdCtx.strokeRect(28, 32, 456, 170);
+    bdCtx.strokeRect(28, 226, 456, 160);
+    // Bold angled warning chevron band along lower door.
+    bdCtx.fillStyle = '#ffd019';
+    bdCtx.fillRect(0, 410, 512, 102);
+    bdCtx.fillStyle = '#151720';
+    for (let x = -96; x < 608; x += 64) {
+      bdCtx.beginPath();
+      bdCtx.moveTo(x, 410);
+      bdCtx.lineTo(x + 30, 410);
+      bdCtx.lineTo(x + 84, 512);
+      bdCtx.lineTo(x + 54, 512);
+      bdCtx.closePath();
+      bdCtx.fill();
+    }
+    // Stenciled comic sector badge.
+    bdCtx.fillStyle = '#161c26';
+    bdCtx.fillRect(68, 72, 376, 92);
+    bdCtx.strokeStyle = '#39ff6a';
+    bdCtx.lineWidth = 6;
+    bdCtx.strokeRect(68, 72, 376, 92);
+    bdCtx.font = '900 58px Impact, "Arial Black", sans-serif';
+    bdCtx.textAlign = 'center';
+    bdCtx.textBaseline = 'middle';
+    bdCtx.fillStyle = '#ffd019';
+    bdCtx.fillText('OSCORP 10A', 256, 120, 350);
+    // Heavy steel outer frame & rivets.
+    bdCtx.strokeStyle = '#0c1018';
+    bdCtx.lineWidth = 14;
+    bdCtx.strokeRect(7, 7, 498, 498);
+    bdCtx.fillStyle = '#5c6b7c';
+    for (let y = 32; y < 400; y += 68) {
+      bdCtx.beginPath();
+      bdCtx.arc(20, y, 6, 0, Math.PI * 2);
+      bdCtx.arc(492, y, 6, 0, Math.PI * 2);
+      bdCtx.fill();
+    }
+  }
+
+  // 9. Blast door overhead header lintel beam.
+  const [bhC, bhCtx] = makeCanvas(512, 128);
+  if (bhCtx) {
+    bhCtx.fillStyle = '#ffd019';
+    bhCtx.fillRect(0, 0, 512, 128);
+    bhCtx.fillStyle = '#141721';
+    for (let x = -96; x < 608; x += 56) {
+      bhCtx.beginPath();
+      bhCtx.moveTo(x, 0);
+      bhCtx.lineTo(x + 26, 0);
+      bhCtx.lineTo(x + 74, 128);
+      bhCtx.lineTo(x + 48, 128);
+      bhCtx.closePath();
+      bhCtx.fill();
+    }
+    bhCtx.fillStyle = '#1b2230';
+    bhCtx.fillRect(118, 16, 276, 96);
+    bhCtx.strokeStyle = '#0c1018';
+    bhCtx.lineWidth = 8;
+    bhCtx.strokeRect(118, 16, 276, 96);
+    bhCtx.strokeRect(4, 4, 504, 120);
+    bhCtx.font = '900 54px Impact, "Arial Black", sans-serif';
+    bhCtx.textAlign = 'center';
+    bhCtx.textBaseline = 'middle';
+    bhCtx.fillStyle = '#ffdf42';
+    bhCtx.fillText('SECTOR 10A', 256, 66, 256);
+  }
+
+  // 10. Diagonal yellow/black caution curb texture.
+  const [chC, chCtx] = makeCanvas(256, 128);
+  if (chCtx) {
+    chCtx.fillStyle = '#ffd019';
+    chCtx.fillRect(0, 0, 256, 128);
+    chCtx.fillStyle = '#151720';
+    for (let x = -96; x < 352; x += 48) {
+      chCtx.beginPath();
+      chCtx.moveTo(x, 0);
+      chCtx.lineTo(x + 24, 0);
+      chCtx.lineTo(x + 68, 128);
+      chCtx.lineTo(x + 44, 128);
+      chCtx.closePath();
+      chCtx.fill();
+    }
+    chCtx.strokeStyle = '#0c1018';
+    chCtx.lineWidth = 6;
+    chCtx.strokeRect(3, 3, 250, 122);
+  }
+
   return {
     deck: setupRepeatTex(deckC, 1, 1),
     parapet: setupRepeatTex(parC, 4, 1),
@@ -512,6 +761,11 @@ function createComicTextures(): RooftopTextures {
     wallCrawlFacade: setupRepeatTex(wcC, 1, 3),
     billboardSets,
     rampDeck: setupRepeatTex(rampC, 1, 1),
+    tunnelDeck: setupRepeatTex(tdC, 1, 3),
+    tunnelWall: setupRepeatTex(twC, 3, 1),
+    blastDoor: setupRepeatTex(bdC, 1, 1),
+    blastHeader: setupRepeatTex(bhC, 1, 1),
+    curbHazard: setupRepeatTex(chC, 6, 1),
   };
 }
 
@@ -626,6 +880,19 @@ export class CityBuilder {
   private readonly garlandMats: THREE.MeshBasicMaterial[];
   private readonly oscorpGlowMat: THREE.MeshBasicMaterial;
   private readonly holoArchMat: THREE.MeshBasicMaterial;
+  private readonly tunnelDeckMat: THREE.MeshStandardMaterial;
+  private readonly tunnelWallMat: THREE.MeshStandardMaterial;
+  private readonly tunnelCeilingMat: THREE.MeshStandardMaterial;
+  private readonly tunnelCurbMat: THREE.MeshStandardMaterial;
+  private readonly tunnelLiquidMat: THREE.MeshStandardMaterial;
+  private readonly tunnelAccentMat: THREE.MeshBasicMaterial;
+  private readonly vatGlassMat: THREE.MeshBasicMaterial;
+  private readonly blastDoorMat: THREE.MeshStandardMaterial;
+  private readonly blastHeaderMat: THREE.MeshStandardMaterial;
+  private readonly blastBeaconWarnMat: THREE.MeshBasicMaterial;
+  private readonly blastBeaconOpenMat: THREE.MeshBasicMaterial;
+  private readonly portalArchOuterMat: THREE.MeshBasicMaterial;
+  private readonly portalArchInnerMat: THREE.MeshBasicMaterial;
 
   // Weather particle system (rain streaks / petals / sparks / data streams / dust).
   private readonly weatherPoints: THREE.Points;
@@ -708,6 +975,72 @@ export class CityBuilder {
       transparent: true,
       opacity: 0.82,
       side: THREE.DoubleSide,
+    });
+    const initVat = getTunnelVatColors(initialDimension);
+    this.tunnelDeckMat = new THREE.MeshStandardMaterial({
+      map: this.textures.tunnelDeck,
+      color: '#ffffff',
+      roughness: 0.36,
+      metalness: 0.56,
+    });
+    this.tunnelWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.tunnelWall,
+      color: '#ffffff',
+      roughness: 0.52,
+      metalness: 0.44,
+    });
+    this.tunnelCeilingMat = new THREE.MeshStandardMaterial({
+      color: '#1b2230',
+      roughness: 0.58,
+      metalness: 0.55,
+      side: THREE.DoubleSide,
+    });
+    this.tunnelCurbMat = new THREE.MeshStandardMaterial({
+      map: this.textures.curbHazard,
+      color: '#ffffff',
+      roughness: 0.48,
+      metalness: 0.2,
+    });
+    this.tunnelLiquidMat = new THREE.MeshStandardMaterial({
+      color: initVat.liquid,
+      emissive: initVat.emissive,
+      emissiveIntensity: 0.9,
+      roughness: 0.16,
+      metalness: 0.08,
+    });
+    this.tunnelAccentMat = new THREE.MeshBasicMaterial({
+      color: initVat.accent,
+    });
+    this.vatGlassMat = new THREE.MeshBasicMaterial({
+      color: '#e8fff2',
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.blastDoorMat = new THREE.MeshStandardMaterial({
+      map: this.textures.blastDoor,
+      color: '#ffffff',
+      roughness: 0.42,
+      metalness: 0.52,
+    });
+    this.blastHeaderMat = new THREE.MeshStandardMaterial({
+      map: this.textures.blastHeader,
+      color: '#ffffff',
+      roughness: 0.4,
+      metalness: 0.35,
+    });
+    this.blastBeaconWarnMat = new THREE.MeshBasicMaterial({ color: '#ff9e1a' });
+    this.blastBeaconOpenMat = new THREE.MeshBasicMaterial({ color: '#39ff6a' });
+    this.portalArchOuterMat = new THREE.MeshBasicMaterial({
+      color: '#a84dff',
+      side: THREE.DoubleSide,
+    });
+    this.portalArchInnerMat = new THREE.MeshBasicMaterial({
+      color: '#ee6eff',
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
 
     this.facadeMats = [
@@ -939,6 +1272,10 @@ export class CityBuilder {
     this.parapetMat.color.set(v.parapetColor);
     this.inkMat.color.set(v.inkColor);
     this.cityGroundMat.color.set(v.hemiGroundColor).multiplyScalar(0.62);
+    const vatColors = getTunnelVatColors(id);
+    this.tunnelLiquidMat.color.set(vatColors.liquid);
+    this.tunnelLiquidMat.emissive.set(vatColors.emissive);
+    this.tunnelAccentMat.color.set(vatColors.accent);
 
     // Swap rooftop facade texture to match dimension architecture.
     if (id === 'earth65_watercolor') {
@@ -1100,6 +1437,246 @@ export class CityBuilder {
     return g;
   }
 
+  private buildBlastDoor(seg: TrackSegment, roadW: number, zSign: -1 | 1): BlastDoorRefs {
+    const group = new THREE.Group();
+    group.name = 'BlastDoorPortal';
+    const doorLogicalOffset = 1.2;
+    const doorZ = (seg.startZ + doorLogicalOffset) * zSign;
+    group.position.set(0, seg.deckY, doorZ);
+
+    const halfRoad = roadW * 0.5;
+    const leafW = halfRoad + 0.65; // 4.85 m when roadW=8.4
+    const doorH = 7.35; // 7.35 m clear opening height under header beam
+    const closedX = leafW * 0.5;
+    const openOffset = halfRoad + 0.72; // clear opening = 2 * 4.92 = 9.84 m wide!
+
+    // Sliding armored left & right door leaves (with OSCORP 10A warning stencil + ink border).
+    const leafGeo = new THREE.BoxGeometry(leafW, doorH, 0.52);
+    const makeLeaf = (xSign: -1 | 1): THREE.Group => {
+      const leaf = new THREE.Group();
+      const mesh = new THREE.Mesh(leafGeo, this.blastDoorMat);
+      const ink = new THREE.Mesh(leafGeo, this.inkMat);
+      ink.scale.set(1.015, 1.015, 1.12);
+      leaf.add(mesh, ink);
+      // Heavy leading-edge vertical bumper bar on inner seam.
+      const edgeGeo = new THREE.BoxGeometry(0.24, doorH, 0.64);
+      const edge = new THREE.Mesh(edgeGeo, this.tunnelCurbMat);
+      edge.position.set(-xSign * (leafW * 0.5 - 0.12), 0, 0);
+      leaf.add(edge);
+      leaf.position.set(xSign * closedX, doorH * 0.5, 0);
+      return leaf;
+    };
+
+    const leftLeaf = makeLeaf(-1);
+    const rightLeaf = makeLeaf(1);
+    group.add(leftLeaf, rightLeaf);
+
+    // Heavy armored portal frame pylons + pocket wing housings for retracted leaves.
+    const pylonGeo = new THREE.BoxGeometry(1.3, doorH + 1.6, 1.65);
+    const pocketGeo = new THREE.BoxGeometry(3.8, doorH + 0.4, 1.05);
+    for (const side of [-1, 1] as const) {
+      const pylon = new THREE.Mesh(pylonGeo, this.darkSteelMat);
+      pylon.position.set(side * (halfRoad + 1.35), (doorH + 1.6) * 0.5, 0);
+      const pylonInk = new THREE.Mesh(pylonGeo, this.inkMat);
+      pylonInk.position.copy(pylon.position);
+      pylonInk.scale.set(1.045, 1.02, 1.05);
+      group.add(pylon, pylonInk);
+
+      const stripeGeo = new THREE.BoxGeometry(0.32, doorH * 0.85, 1.72);
+      const stripe = new THREE.Mesh(stripeGeo, this.tunnelCurbMat);
+      stripe.position.set(side * (halfRoad + 0.92), doorH * 0.45, 0);
+      group.add(stripe);
+
+      // Pocket housing tucking open leaves cleanly behind armored bulkheads.
+      const pocket = new THREE.Mesh(pocketGeo, this.tunnelWallMat);
+      pocket.position.set(side * (halfRoad + 3.9), (doorH + 0.4) * 0.5, -0.05);
+      const pocketInk = new THREE.Mesh(pocketGeo, this.inkMat);
+      pocketInk.position.copy(pocket.position);
+      pocketInk.scale.set(1.02, 1.02, 1.06);
+      group.add(pocket, pocketInk);
+    }
+
+    // Overhead armored header lintel beam (bottom at y = 7.35 m -> huge camera/hero clearance!).
+    const headerGeo = new THREE.BoxGeometry(roadW + 4.4, 1.55, 1.75);
+    const header = new THREE.Mesh(headerGeo, this.blastHeaderMat);
+    header.position.set(0, doorH + 0.775, 0);
+    const headerInk = new THREE.Mesh(headerGeo, this.inkMat);
+    headerInk.position.copy(header.position);
+    headerInk.scale.set(1.015, 1.04, 1.04);
+    group.add(header, headerInk);
+
+    // Status light beacons (amber while closed, reactor green while opening/open).
+    const beaconGeo = new THREE.BoxGeometry(2.6, 0.24, 1.88);
+    const warnBeacon = new THREE.Mesh(beaconGeo, this.blastBeaconWarnMat);
+    warnBeacon.position.set(0, doorH + 1.62, 0);
+    const openBeacon = new THREE.Mesh(beaconGeo, this.blastBeaconOpenMat);
+    openBeacon.position.copy(warnBeacon.position);
+    openBeacon.visible = false;
+    group.add(warnBeacon, openBeacon);
+
+    return {
+      group,
+      leftLeaf,
+      rightLeaf,
+      warnBeacon,
+      openBeacon,
+      closedX,
+      openOffset,
+      doorLogicalOffset,
+    };
+  }
+
+  private buildTunnelEnclosure(
+    seg: TrackSegment,
+    roadW: number,
+    zSign: -1 | 1,
+    popProps: PopPropRef[],
+  ): THREE.Group {
+    const tunnelGroup = new THREE.Group();
+    tunnelGroup.name = 'IndoorTunnelEnclosure';
+    const wZ = (z: number) => z * zSign;
+    const centerZ = wZ(seg.startZ + seg.length * 0.5);
+    const halfRoad = roadW * 0.5;
+    const wallInnerX = halfRoad + 1.35; // 5.55 m from center (11.1 m wide corridor)
+    const wallH = 5.4;
+    const archRise = 2.8; // inner ceiling apex = 5.4 + 2.8 = 8.2 m above deckY!
+
+    // Solid left & right laboratory bulkhead walls.
+    const wallGeo = new THREE.BoxGeometry(0.55, wallH, seg.length);
+    for (const side of [-1, 1] as const) {
+      const wall = new THREE.Mesh(wallGeo, this.tunnelWallMat);
+      wall.position.set(side * (wallInnerX + 0.275), seg.deckY + wallH * 0.5, centerZ);
+      const wallInk = new THREE.Mesh(wallGeo, this.inkMat);
+      wallInk.position.copy(wall.position);
+      wallInk.scale.set(1.06, 1.01, 1.005);
+      tunnelGroup.add(wall, wallInk);
+
+      // Horizontal glowing side containment pipes above & below the vats.
+      const pipeGeo = new THREE.CylinderGeometry(0.11, 0.11, seg.length, 6);
+      for (const py of [0.74, 4.72]) {
+        const pipe = new THREE.Mesh(pipeGeo, this.tunnelAccentMat);
+        pipe.rotation.x = Math.PI * 0.5;
+        pipe.position.set(side * (wallInnerX - 0.14), seg.deckY + py, centerZ);
+        tunnelGroup.add(pipe);
+      }
+
+      // Recessed deck edge accent runner strips strictly on curb border.
+      const edgeStripGeo = new THREE.BoxGeometry(0.14, 0.04, seg.length);
+      const edgeStrip = new THREE.Mesh(edgeStripGeo, this.tunnelAccentMat);
+      edgeStrip.position.set(side * (halfRoad - 0.08), seg.deckY + 0.02, centerZ);
+      tunnelGroup.add(edgeStrip);
+    }
+
+    // Smooth curved industrial ceiling shell spanning wall-to-wall with inner apex at y = 8.2 m.
+    const ceilingGeo = new THREE.CylinderGeometry(1, 1, seg.length, 20, 1, true, Math.PI * 0.5, Math.PI);
+    const ceiling = new THREE.Mesh(ceilingGeo, this.tunnelCeilingMat);
+    ceiling.scale.set(wallInnerX + 0.15, 1, archRise);
+    ceiling.rotation.x = Math.PI * 0.5;
+    ceiling.position.set(0, seg.deckY + wallH, centerZ);
+    tunnelGroup.add(ceiling);
+
+    // Ribbed structural steel ceiling arches + overhead hazard light strips.
+    const archPts: THREE.Vector3[] = [];
+    const segSteps = 12;
+    for (let s = 0; s <= segSteps; s++) {
+      const ang = (s / segSteps) * Math.PI;
+      archPts.push(new THREE.Vector3(Math.cos(ang) * (wallInnerX - 0.04), Math.sin(ang) * (archRise - 0.08), 0));
+    }
+    const archCurve = new THREE.CatmullRomCurve3(archPts);
+    const ribGeo = new THREE.TubeGeometry(archCurve, 14, 0.24, 5, false);
+    const lightGeo = new THREE.BoxGeometry(2.6, 0.14, 0.34);
+
+    const ribCount = Math.max(2, Math.floor(seg.length / 9.5) + 1);
+    for (let i = 0; i < ribCount; i++) {
+      const rz = wZ(seg.startZ + ((i + 0.5) / ribCount) * seg.length);
+      const rib = new THREE.Mesh(ribGeo, this.darkSteelMat);
+      rib.position.set(0, seg.deckY + wallH, rz);
+      const ribInk = new THREE.Mesh(ribGeo, this.inkMat);
+      ribInk.position.copy(rib.position);
+      ribInk.scale.set(1.01, 1.02, 1.15);
+      tunnelGroup.add(rib, ribInk);
+
+      const light = new THREE.Mesh(lightGeo, this.tunnelAccentMat);
+      light.position.set(0, seg.deckY + wallH + archRise - 0.28, rz);
+      tunnelGroup.add(light);
+    }
+
+    // Glowing neon mutagen vats lining left & right laboratory walls (added to popProps!).
+    const vatCount = Math.max(2, Math.floor(seg.length / 8.5));
+    const vatCapGeo = new THREE.CylinderGeometry(0.64, 0.64, 0.42, 10);
+    const vatCylGeo = new THREE.CylinderGeometry(0.5, 0.5, 3.15, 10);
+    const vatSpecGeo = new THREE.BoxGeometry(0.11, 2.7, 0.04);
+
+    for (let i = 0; i < vatCount; i++) {
+      const vz = seg.startZ + ((i + 0.5) / vatCount) * seg.length;
+      if (
+        seg.hasGap &&
+        seg.gapStartOffset !== undefined &&
+        seg.gapLength !== undefined &&
+        vz >= seg.startZ + seg.gapStartOffset - 1 &&
+        vz <= seg.startZ + seg.gapStartOffset + seg.gapLength + 1
+      ) {
+        continue;
+      }
+      for (const side of [-1, 1] as const) {
+        const vat = new THREE.Group();
+        vat.position.set(side * (wallInnerX - 0.68), seg.deckY, wZ(vz));
+
+        const botCap = new THREE.Mesh(vatCapGeo, this.darkSteelMat);
+        botCap.position.y = 0.52;
+        const botInk = new THREE.Mesh(vatCapGeo, this.inkMat);
+        botInk.position.copy(botCap.position);
+        botInk.scale.setScalar(1.06);
+
+        const topCap = new THREE.Mesh(vatCapGeo, this.darkSteelMat);
+        topCap.position.y = 4.1;
+        const topInk = new THREE.Mesh(vatCapGeo, this.inkMat);
+        topInk.position.copy(topCap.position);
+        topInk.scale.setScalar(1.06);
+
+        const liquid = new THREE.Mesh(vatCylGeo, this.tunnelLiquidMat);
+        liquid.position.y = 2.31;
+        const liqInk = new THREE.Mesh(vatCylGeo, this.inkMat);
+        liqInk.position.copy(liquid.position);
+        liqInk.scale.set(1.07, 1.01, 1.07);
+
+        const spec = new THREE.Mesh(vatSpecGeo, this.vatGlassMat);
+        spec.position.set(-side * 0.49, 2.31, 0.14);
+        spec.rotation.y = side === -1 ? Math.PI * 0.35 : -Math.PI * 0.35;
+
+        vat.add(botCap, botInk, topCap, topInk, liquid, liqInk, spec);
+        tunnelGroup.add(vat);
+        popProps.push({ obj: vat, tx: 1, ty: 1, tz: 1 });
+      }
+    }
+
+    return tunnelGroup;
+  }
+
+  private buildExitPortal(seg: TrackSegment, roadW: number, zSign: -1 | 1): ExitPortalRefs {
+    const group = new THREE.Group();
+    group.name = 'TunnelExitPortal';
+    const portalZ = (seg.endZ - 1.4) * zSign;
+    const centerY = seg.deckY + 3.35;
+    group.position.set(0, centerY, portalZ);
+
+    // Armored framing ring anchoring the purple rift archway into the tunnel walls/deck.
+    const frameGeo = new THREE.TorusGeometry(Math.max(5.15, roadW * 0.62), 0.36, 8, 30);
+    const frame = new THREE.Mesh(frameGeo, this.darkSteelMat);
+    const frameInk = new THREE.Mesh(frameGeo, this.inkMat);
+    frameInk.scale.setScalar(1.03);
+    group.add(frame, frameInk);
+
+    // Glowing outer purple vortex torus + counter-rotating inner violet-magenta energy ring.
+    const outerGeo = new THREE.TorusGeometry(4.85, 0.24, 8, 32);
+    const outerRing = new THREE.Mesh(outerGeo, this.portalArchOuterMat);
+    const innerGeo = new THREE.TorusGeometry(4.52, 0.14, 8, 28);
+    const innerRing = new THREE.Mesh(innerGeo, this.portalArchInnerMat);
+    group.add(outerRing, innerRing);
+
+    return { group, outerRing, innerRing };
+  }
+
   private addDeckSlab(
     parent: THREE.Group,
     roadWidth: number,
@@ -1110,9 +1687,10 @@ export class CityBuilder {
     startY?: number,
     endY?: number,
     zSign: -1 | 1 = -1,
+    isTunnel = false,
   ): void {
     const slabH = 0.6;
-    const mat = isRamp ? this.rampMat : this.deckMat;
+    const mat = isRamp ? this.rampMat : isTunnel ? this.tunnelDeckMat : this.deckMat;
 
     if (isRamp && startY !== undefined && endY !== undefined) {
       const rise = endY - startY;
@@ -1131,7 +1709,7 @@ export class CityBuilder {
       return;
     }
 
-    // Main riveted metal rooftop deck plate.
+    // Main riveted metal rooftop or industrial tunnel deck plate.
     const deckGeo = new THREE.BoxGeometry(roadWidth, slabH, length);
     const deck = new THREE.Mesh(deckGeo, mat);
     deck.position.set(0, topY - slabH * 0.5, centerZ);
@@ -1147,6 +1725,21 @@ export class CityBuilder {
     colInk.position.copy(col.position);
     colInk.scale.set(1.025, 1.005, 1.012);
     parent.add(col, colInk);
+
+    if (isTunnel) {
+      // Raised caution side curbs filling gap between deck edge and laboratory walls.
+      const curbGeo = new THREE.BoxGeometry(1.4, 0.36, length);
+      for (const side of [-1, 1] as const) {
+        const curb = new THREE.Mesh(curbGeo, this.tunnelCurbMat);
+        curb.position.set(side * (roadWidth * 0.5 + 0.7), topY + 0.14, centerZ);
+        curb.receiveShadow = true;
+        const cInk = new THREE.Mesh(curbGeo, this.inkMat);
+        cInk.position.copy(curb.position);
+        cInk.scale.set(1.04, 1.08, 1.005);
+        parent.add(curb, cInk);
+      }
+      return;
+    }
 
     // Outer concrete parapet walls strictly outside active playable lanes.
     const pGeo = new THREE.BoxGeometry(0.68, 0.92, length);
@@ -1175,6 +1768,14 @@ export class CityBuilder {
     const rng = makeRng(seg.propsSeed || seg.id * 997 + 17);
     const wZ = (z: number) => z * zSign;
     const roadW = Math.max(8.4, seg.roadWidth || 8.4);
+    const environmentStyle: 'rooftop' | 'indoor_tunnel' =
+      seg.environmentStyle === 'indoor_tunnel' ? 'indoor_tunnel' : 'rooftop';
+    const isTunnel = environmentStyle === 'indoor_tunnel';
+    const popProps: PopPropRef[] = [];
+    let rooftopPropsGroup: THREE.Group | null = null;
+    let tunnelGroup: THREE.Group | null = null;
+    let blastDoor: BlastDoorRefs | null = null;
+    let exitPortal: ExitPortalRefs | null = null;
 
     if (seg.mode === 'wall_crawl' || seg.isWallCrawl) {
       // Towering glass-and-steel skyscraper climbing surface + flanking canyon curtain walls!
@@ -1287,7 +1888,7 @@ export class CityBuilder {
       frame.position.set(0, seg.deckY, zMid);
       group.add(frame);
     } else {
-      // Standard rooftop or ramp, with genuine building gap cutout when seg.hasGap!
+      // Standard rooftop, ramp, or enclosed indoor reactor tunnel with genuine gap cutouts!
       const isRamp = Math.abs(seg.deckY - seg.elevation) > 0.05 && seg.length > 0;
       if (isRamp) {
         this.addDeckSlab(
@@ -1300,6 +1901,7 @@ export class CityBuilder {
           seg.elevation,
           seg.deckY,
           zSign,
+          isTunnel,
         );
       } else if (
         seg.hasGap &&
@@ -1309,66 +1911,89 @@ export class CityBuilder {
       ) {
         const deckALen = Math.max(0.5, seg.gapStartOffset);
         const deckACenter = wZ(seg.startZ + deckALen * 0.5);
-        this.addDeckSlab(group, roadW, deckALen, deckACenter, seg.deckY, false, undefined, undefined, zSign);
+        this.addDeckSlab(group, roadW, deckALen, deckACenter, seg.deckY, false, undefined, undefined, zSign, isTunnel);
 
         const gapEnd = seg.startZ + seg.gapStartOffset + seg.gapLength;
         const deckBLen = seg.endZ - gapEnd;
         if (deckBLen > 0.5) {
-          this.addDeckSlab(group, roadW, deckBLen, wZ(gapEnd + deckBLen * 0.5), seg.deckY, false, undefined, undefined, zSign);
+          this.addDeckSlab(group, roadW, deckBLen, wZ(gapEnd + deckBLen * 0.5), seg.deckY, false, undefined, undefined, zSign, isTunnel);
         }
       } else {
-        this.addDeckSlab(group, roadW, seg.length, wZ(seg.startZ + seg.length * 0.5), seg.deckY, false, undefined, undefined, zSign);
+        this.addDeckSlab(group, roadW, seg.length, wZ(seg.startZ + seg.length * 0.5), seg.deckY, false, undefined, undefined, zSign, isTunnel);
       }
 
-      // Outer rooftop set-dressing props (strictly outside active lanes: |x| >= roadW*0.5 + 1.8).
-      const propCount = Math.min(4, Math.max(1, Math.floor(seg.length / 18)));
-      for (let i = 0; i < propCount; i++) {
-        const offset = (i + 0.5) / propCount;
-        const propZ = seg.startZ + offset * seg.length;
-        if (
-          seg.hasGap &&
-          seg.gapStartOffset !== undefined &&
-          seg.gapLength !== undefined &&
-          propZ >= seg.startZ + seg.gapStartOffset - 1 &&
-          propZ <= seg.startZ + seg.gapStartOffset + seg.gapLength + 1
-        ) {
-          continue;
+      if (isTunnel) {
+        tunnelGroup = this.buildTunnelEnclosure(seg, roadW, zSign, popProps);
+        group.add(tunnelGroup);
+      } else {
+        rooftopPropsGroup = new THREE.Group();
+        rooftopPropsGroup.name = 'RooftopProps';
+
+        // Outer rooftop set-dressing props (strictly outside active lanes: |x| >= roadW*0.5 + 1.8).
+        const propCount = Math.min(4, Math.max(1, Math.floor(seg.length / 18)));
+        for (let i = 0; i < propCount; i++) {
+          const offset = (i + 0.5) / propCount;
+          const propZ = seg.startZ + offset * seg.length;
+          if (
+            seg.hasGap &&
+            seg.gapStartOffset !== undefined &&
+            seg.gapLength !== undefined &&
+            propZ >= seg.startZ + seg.gapStartOffset - 1 &&
+            propZ <= seg.startZ + seg.gapStartOffset + seg.gapLength + 1
+          ) {
+            continue;
+          }
+          const side: -1 | 1 = rng() > 0.5 ? 1 : -1;
+          const prop = this.buildRooftopProp(Math.floor(rng() * 4));
+          prop.position.set(side * (roadW * 0.5 + 2.3 + rng() * 1.4), seg.deckY, wZ(propZ));
+          prop.rotation.y = side === -1 ? Math.PI * 0.12 : -Math.PI * 0.12;
+          rooftopPropsGroup.add(prop);
+          popProps.push({ obj: prop, tx: 1, ty: 1, tz: 1 });
         }
-        const side: -1 | 1 = rng() > 0.5 ? 1 : -1;
-        const prop = this.buildRooftopProp(Math.floor(rng() * 4));
-        prop.position.set(side * (roadW * 0.5 + 2.3 + rng() * 1.4), seg.deckY, wZ(propZ));
-        prop.rotation.y = side === -1 ? Math.PI * 0.12 : -Math.PI * 0.12;
-        group.add(prop);
-      }
 
-      // Mumbattan colorful festival garlands & ornate arches high across rooftops!
-      if (this.currentDimension === 'mumbattan_festival') {
-        const archGeo = new THREE.TorusGeometry(roadW * 0.56, 0.2, 6, 18, Math.PI);
-        const arch = new THREE.Mesh(archGeo, this.garlandMats[seg.index % this.garlandMats.length]);
-        arch.position.set(0, seg.deckY + 4.8, wZ(seg.startZ + seg.length * 0.5));
-        group.add(arch);
+        // Mumbattan colorful festival garlands & ornate arches high across rooftops!
+        if (this.currentDimension === 'mumbattan_festival') {
+          const archGeo = new THREE.TorusGeometry(roadW * 0.56, 0.2, 6, 18, Math.PI);
+          const arch = new THREE.Mesh(archGeo, this.garlandMats[seg.index % this.garlandMats.length]);
+          arch.position.set(0, seg.deckY + 4.8, wZ(seg.startZ + seg.length * 0.5));
+          rooftopPropsGroup.add(arch);
 
-        const pennantGeo = new THREE.ConeGeometry(0.32, 0.65, 3);
-        for (let p = -3; p <= 3; p++) {
-          const pen = new THREE.Mesh(
-            pennantGeo,
-            this.garlandMats[(seg.index + p + 8) % this.garlandMats.length],
-          );
-          pen.rotation.x = Math.PI;
-          const t = p / 3;
-          pen.position.set(t * (roadW * 0.5), seg.deckY + 5.8 - t * t * 0.9, wZ(seg.startZ + seg.length * 0.5));
-          group.add(pen);
+          const pennantGeo = new THREE.ConeGeometry(0.32, 0.65, 3);
+          for (let p = -3; p <= 3; p++) {
+            const pen = new THREE.Mesh(
+              pennantGeo,
+              this.garlandMats[(seg.index + p + 8) % this.garlandMats.length],
+            );
+            pen.rotation.x = Math.PI;
+            const t = p / 3;
+            pen.position.set(t * (roadW * 0.5), seg.deckY + 5.8 - t * t * 0.9, wZ(seg.startZ + seg.length * 0.5));
+            rooftopPropsGroup.add(pen);
+          }
         }
-      }
 
-      // Nueva York 2099 glowing crimson/cyan holographic skyway arches!
-      if (this.currentDimension === 'nueva_york_2099') {
-        const archGeo = new THREE.TorusGeometry(roadW * 0.68, 0.22, 6, 24, Math.PI);
-        const archMat = seg.index % 2 === 0 ? this.holoArchMat : this.oscorpGlowMat;
-        const arch = new THREE.Mesh(archGeo, archMat);
-        arch.position.set(0, seg.deckY + 4.2, wZ(seg.startZ + seg.length * 0.5));
-        group.add(arch);
+        // Nueva York 2099 glowing crimson/cyan holographic skyway arches!
+        if (this.currentDimension === 'nueva_york_2099') {
+          const archGeo = new THREE.TorusGeometry(roadW * 0.68, 0.22, 6, 24, Math.PI);
+          const archMat = seg.index % 2 === 0 ? this.holoArchMat : this.oscorpGlowMat;
+          const arch = new THREE.Mesh(archGeo, archMat);
+          arch.position.set(0, seg.deckY + 4.2, wZ(seg.startZ + seg.length * 0.5));
+          rooftopPropsGroup.add(arch);
+        }
+
+        group.add(rooftopPropsGroup);
       }
+    }
+
+    // Optional sliding OSCORP 10A blast door at segment entrance.
+    if (seg.hasBlastDoor) {
+      blastDoor = this.buildBlastDoor(seg, roadW, zSign);
+      group.add(blastDoor.group);
+    }
+
+    // Optional glowing purple rift exit portal archway at segment end.
+    if (seg.hasTunnelExitPortal) {
+      exitPortal = this.buildExitPortal(seg, roadW, zSign);
+      group.add(exitPortal.group);
     }
 
     return {
@@ -1377,6 +2002,12 @@ export class CityBuilder {
       lastUsedFrame: this.frameCounter,
       propsSeed: seg.propsSeed,
       mode: seg.mode,
+      environmentStyle,
+      rooftopPropsGroup,
+      tunnelGroup,
+      blastDoor,
+      exitPortal,
+      popProps,
     };
   }
 
@@ -1395,6 +2026,9 @@ export class CityBuilder {
       Math.round(seg.deckY * 100),
       Math.round((seg.roadWidth || 8.4) * 10),
       seg.propsSeed,
+      seg.environmentStyle ?? 'rooftop',
+      seg.hasBlastDoor ? 1 : 0,
+      seg.hasTunnelExitPortal ? 1 : 0,
     ].join(':');
   }
 
@@ -1420,7 +2054,7 @@ export class CityBuilder {
   syncWorld(
     snapshot: WorldSnapshot,
     visuals: DimensionVisualProfile,
-    _elapsedSec: number,
+    elapsedSec: number,
     zSign: -1 | 1 = -1,
     originZ = 0,
   ): void {
@@ -1431,6 +2065,8 @@ export class CityBuilder {
 
     const activeKeys = new Set<string>();
     const groupShiftZ = -originZ * zSign;
+    const playerWorldZ = (snapshot.distance - originZ) * zSign;
+
     for (const seg of snapshot.segments) {
       const key = this.getSegmentKey(seg);
       activeKeys.add(key);
@@ -1443,6 +2079,53 @@ export class CityBuilder {
       entry.group.position.z = groupShiftZ;
       entry.group.visible = true;
       entry.lastUsedFrame = this.frameCounter;
+
+      // Explicitly toggle rooftop vs tunnel vs door/portal visibility on pooled entries.
+      const isTunnel = seg.environmentStyle === 'indoor_tunnel';
+      if (entry.rooftopPropsGroup) entry.rooftopPropsGroup.visible = !isTunnel;
+      if (entry.tunnelGroup) entry.tunnelGroup.visible = isTunnel;
+
+      // Smoothly slide blast door leaves apart as player closes from 48 m -> 18 m.
+      if (entry.blastDoor) {
+        const bd = entry.blastDoor;
+        bd.group.visible = Boolean(seg.hasBlastDoor);
+        if (bd.group.visible) {
+          const doorWorldZ = (seg.startZ + bd.doorLogicalOffset - originZ) * zSign;
+          const distAhead = (doorWorldZ - playerWorldZ) * zSign;
+          const rawOpen = THREE.MathUtils.clamp((48 - distAhead) / 30, 0, 1);
+          const openT = 1 - Math.pow(1 - rawOpen, 3);
+          bd.leftLeaf.position.x = -bd.closedX - openT * bd.openOffset;
+          bd.rightLeaf.position.x = bd.closedX + openT * bd.openOffset;
+          bd.warnBeacon.visible = openT < 0.25;
+          bd.openBeacon.visible = openT >= 0.25;
+        }
+      }
+
+      // Spin glowing purple rift exit portal rings.
+      if (entry.exitPortal) {
+        entry.exitPortal.group.visible = Boolean(seg.hasTunnelExitPortal);
+        if (entry.exitPortal.group.visible) {
+          entry.exitPortal.outerRing.rotation.z = elapsedSec * 1.1;
+          entry.exitPortal.innerRing.rotation.z = -elapsedSec * 2.4;
+        }
+      }
+
+      // Dynamic elastic prop pop-up as segment start enters 62 m -> 38 m ahead.
+      const segDistAhead = seg.startZ - snapshot.distance;
+      let propScale = 1;
+      if (segDistAhead >= 62) {
+        propScale = 0.01;
+      } else if (segDistAhead > 38) {
+        const rawT = THREE.MathUtils.clamp((62 - segDistAhead) / 24, 0, 1);
+        propScale = Math.max(0.01, backOutOvershoot(rawT));
+      }
+      if (originZ === 12 && segDistAhead < 38) {
+        propScale = 1;
+      }
+      for (let i = 0; i < entry.popProps.length; i++) {
+        const p = entry.popProps[i];
+        p.obj.scale.set(p.tx * propScale, p.ty * propScale, p.tz * propScale);
+      }
     }
 
     // Evict stale segments outside active track window to keep GPU memory tight.
@@ -1464,7 +2147,6 @@ export class CityBuilder {
 
     // Position spinning multiverse portal rings ahead/downward during free_fall.
     const inPortal = snapshot.mode === 'free_fall';
-    const playerWorldZ = (snapshot.distance - originZ) * zSign;
     for (let i = 0; i < this.portalRings.length; i++) {
       const ring = this.portalRings[i];
       ring.visible = inPortal;
@@ -1637,6 +2319,19 @@ export class CityBuilder {
     for (const m of this.garlandMats) m.dispose();
     this.oscorpGlowMat.dispose();
     this.holoArchMat.dispose();
+    this.tunnelDeckMat.dispose();
+    this.tunnelWallMat.dispose();
+    this.tunnelCeilingMat.dispose();
+    this.tunnelCurbMat.dispose();
+    this.tunnelLiquidMat.dispose();
+    this.tunnelAccentMat.dispose();
+    this.vatGlassMat.dispose();
+    this.blastDoorMat.dispose();
+    this.blastHeaderMat.dispose();
+    this.blastBeaconWarnMat.dispose();
+    this.blastBeaconOpenMat.dispose();
+    this.portalArchOuterMat.dispose();
+    this.portalArchInnerMat.dispose();
     for (const m of this.facadeMats) m.dispose();
     for (const m of this.billboardMats) m.dispose();
 
@@ -1650,6 +2345,11 @@ export class CityBuilder {
     this.textures.neonFacade.dispose();
     this.textures.wallCrawlFacade.dispose();
     this.textures.rampDeck.dispose();
+    this.textures.tunnelDeck.dispose();
+    this.textures.tunnelWall.dispose();
+    this.textures.blastDoor.dispose();
+    this.textures.blastHeader.dispose();
+    this.textures.curbHazard.dispose();
     for (const set of Object.values(this.textures.billboardSets)) {
       for (const t of set) t.dispose();
     }

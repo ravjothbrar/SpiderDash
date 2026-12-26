@@ -19,7 +19,8 @@ import {
   upgradeCharacter,
 } from '../../src/data/storage';
 import { GameLoop } from '../../src/engine/GameLoop';
-import { CHARACTER_IDS } from '../../src/types/game';
+import { CHARACTER_IDS, type ObstacleKind } from '../../src/types/game';
+import { formatDefeatReason } from '../../src/ui/RunSummaryModal';
 
 describe('storage.ts', () => {
   const origWindow = globalThis.window;
@@ -231,19 +232,20 @@ describe('GameLoop', () => {
     });
     const dbg = loop.getDebugHooks();
 
-    loop.startUnlimited('brooklyn_sunset');
+    loop.startUnlimited('brooklyn_sunset', 12345);
     const startSpeed = loop.getHudSnapshot().speed;
-    expect(startSpeed).toBe(26);
+    expect(startSpeed).toBe(17.5);
 
-    // Move far ahead -> speed escalates cleanly toward ENDLESS_SPEED_MAX (54).
+    // Move far ahead -> speed escalates cleanly along the gentler 3600m curve toward 44 m/s.
     dbg.setInvulnerable(true);
     dbg.setDistance(2400);
     loop.step(0.02);
-    expect(loop.getHudSnapshot().speed).toBeGreaterThan(startSpeed + 20);
+    expect(loop.getHudSnapshot().speed).toBeGreaterThan(startSpeed + 15);
+    expect(loop.getHudSnapshot().speed).toBeLessThan(44.5);
 
-    // Force boss progression across 2 consecutive endless intervals -> rotates villain IDs.
+    // Force boss progression across 2 consecutive endless intervals -> rotates distinct villain IDs.
     const seenBosses: string[] = [];
-    loop.startUnlimited('brooklyn_sunset');
+    loop.startUnlimited('brooklyn_sunset', 12345);
     dbg.setInvulnerable(true);
     for (let i = 0; i < 2; i++) {
       dbg.setDistance(860 + i * 860);
@@ -258,7 +260,7 @@ describe('GameLoop', () => {
       }
       expect(loop.getHudSnapshot().screen).toBe('playing');
     }
-    expect(seenBosses).toEqual(['green_goblin', 'the_spot']);
+    expect(new Set(seenBosses).size).toBe(2);
     loop.destroy();
   });
 
@@ -329,5 +331,101 @@ describe('GameLoop', () => {
     expect(loop.getSave().stats.totalBossesDefeated).toBe(2);
     expect(loop.getSave().unlockedCharacters).toContain('the_spot');
     loop.destroy();
+  });
+
+  it('re-seeds rooftop segments under z=12 on quitToMenu so the hero never floats', () => {
+    const loop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 42,
+    });
+    const dbg = loop.getDebugHooks();
+
+    loop.startUnlimited('brooklyn_sunset', 77);
+    dbg.setInvulnerable(true);
+    dbg.setDistance(280);
+    loop.step(0.05);
+    loop.quitToMenu();
+
+    const snap = loop.getHudSnapshot();
+    const world = dbg.getWorld();
+    expect(snap.screen).toBe('menu');
+    expect(world.distance).toBe(0);
+    expect(world.playerY).toBe(0);
+    expect(world.segments.some((s) => s.startZ <= 12 && s.endZ >= 12 && s.mode === 'rooftop')).toBe(true);
+    loop.destroy();
+  });
+
+  it('generates distinct random seeds/layouts on consecutive startUnlimited calls', () => {
+    const loop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 1,
+    });
+    const signatures = new Set<string>();
+    for (let run = 0; run < 4; run++) {
+      loop.startUnlimited();
+      const world = loop.getDebugHooks().getWorld();
+      const sig = `${world.dimension}|${world.obstacles
+        .slice(0, 8)
+        .map((o) => `${o.kind}:${o.lane}:${Math.round(o.z)}`)
+        .join(',')}`;
+      signatures.add(sig);
+    }
+    expect(signatures.size).toBeGreaterThanOrEqual(2);
+    loop.destroy();
+  });
+
+  it('keeps the opening 24m of free_fall segments hazard-free', () => {
+    const loop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 55,
+    });
+    loop.startStoryIssue(3); // Earth-65 includes free_fall
+    const dbg = loop.getDebugHooks();
+    dbg.setInvulnerable(true);
+    dbg.setDistance(320);
+    loop.step(0.05);
+
+    const world = dbg.getWorld();
+    const freeFallSegs = world.segments.filter((s) => s.mode === 'free_fall');
+    expect(freeFallSegs.length).toBeGreaterThan(0);
+    for (const seg of freeFallSegs) {
+      const earlyHazards = world.obstacles.filter(
+        (o) => o.kind === 'portal_hazard' && o.z >= seg.startZ && o.z < seg.startZ + 24,
+      );
+      expect(earlyHazards).toHaveLength(0);
+    }
+    loop.destroy();
+  });
+
+  it('formats every defeat reason into readable comic copy with zero underscores', () => {
+    const allKinds: ObstacleKind[] = [
+      'barrier_low',
+      'barrier_high',
+      'block_full',
+      'ac_unit',
+      'turret_red',
+      'turret_blue',
+      'drone_hover',
+      'laser_beam',
+      'billboard',
+      'vent_steam',
+      'portal_hazard',
+      'pumpkin_bomb',
+      'spot_portal',
+      'tentacle_slam',
+      'laser_web_wall',
+    ];
+    for (const reason of [...allKinds, 'gap_fall', 'stumble_ko', 'fall', 'unknown_event_x']) {
+      const text = formatDefeatReason(reason);
+      expect(text.length).toBeGreaterThan(4);
+      expect(text).not.toContain('_');
+      expect(text).toBe(text.toUpperCase());
+    }
   });
 });

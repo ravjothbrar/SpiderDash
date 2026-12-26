@@ -291,6 +291,8 @@ export interface HudSnapshot {
   fps?: number;
   portalWarning?: string;
   activeDimensionHop?: string;
+  modeBanner?: string;
+  milestoneBanner?: string;
   audioMuted: boolean;
   elapsedSec: number;
 }
@@ -507,6 +509,9 @@ export interface TrackSegment {
   isPortalEntry?: boolean;
   isPortalExit?: boolean;
   portalTargetDimension?: DimensionId;
+  environmentStyle?: 'rooftop' | 'indoor_tunnel';
+  hasBlastDoor?: boolean;
+  hasTunnelExitPortal?: boolean;
 }
 
 export type ObstacleKind =
@@ -542,6 +547,8 @@ export interface ObstacleEntity {
   requiresSlide: boolean;
   requiresJump: boolean;
   requiresAttack: boolean;
+  isSlideKickable?: boolean;
+  isAerialTarget?: boolean;
   hp: number;
   maxHp: number;
   isProjectile?: boolean;
