@@ -1,0 +1,2479 @@
+import {
+  getCharacterDef,
+  VILLAIN_IDS,
+} from '../data/characters';
+import {
+  DIMENSION_LIST,
+  getIssueDef,
+} from '../data/issues';
+import {
+  addCurrency,
+  getCharacterLevel,
+  getCharacterMultiplier,
+  getSquadMultiplier,
+  loadSave,
+  recordBossDefeat,
+  recordIssueComplete,
+  saveSave,
+  setSquad as setSaveSquad,
+  unlockAllSandbox,
+} from '../data/storage';
+import type {
+  ActivePowerUp,
+  BossSnapshot,
+  CharacterId,
+  ComicPopup,
+  ComicPopupStyle,
+  DebugHooks,
+  DimensionId,
+  GameScreenState,
+  HudSnapshot,
+  InputAction,
+  IssueDef,
+  LaneIndex,
+  ObstacleEntity,
+  ObstacleKind,
+  PickupEntity,
+  PickupKind,
+  PlayableClipName,
+  PowerUpType,
+  RunMode,
+  SaveData,
+  SetPieceMarker,
+  SquadMemberState,
+  TrackSegment,
+  WorldSnapshot,
+} from '../types/game';
+import { InputManager } from './InputManager';
+import {
+  DT,
+  PhysicsController,
+  type PhysicsEvent,
+} from './PhysicsController';
+
+const MAX_FRAME_DT = 0.05;
+const HUD_UPDATE_INTERVAL_SEC = 1 / 30;
+const TRACK_LOOKAHEAD_M = 250;
+const TRACK_PRUNE_BEHIND_M = 45;
+const TAG_IN_DURATION_SEC = 1.1;
+const TAG_SWAP_COOLDOWN_SEC = 8.0;
+const BASE_COMBO_WINDOW_SEC = 4.2;
+const ENDLESS_PORTAL_INTERVAL_M = 260;
+const ENDLESS_BOSS_INTERVAL_M = 850;
+const ENDLESS_SPEED_BASE = 26;
+const ENDLESS_SPEED_MAX = 54;
+const BOSS_INTRO_DURATION_SEC = 1.8;
+const BOSS_FLURRY_DURATION_SEC = 2.6;
+const BOSS_COUNTER_SCORE = 1500;
+const MAX_ACTIVE_POWERUPS = 3;
+const POWERUP_DURATIONS: Record<PowerUpType, number> = {
+  shield: 14,
+  gauntlets: 10,
+  magnet: 10,
+  slowmo: 7,
+  boost2x: 10,
+};
+
+const ALL_POWERUPS: readonly PowerUpType[] = [
+  'shield',
+  'gauntlets',
+  'magnet',
+  'slowmo',
+  'boost2x',
+];
+
+const FLURRY_WORDS = ['POW!', 'WHAM!', 'THWACK!', 'KRAK!', 'BAM!'] as const;
+
+const CONSUMABLE_ACTIONS: readonly InputAction[] = [
+  'left',
+  'right',
+  'jump',
+  'slide',
+  'attack',
+  'pause',
+  'tag_swap',
+  'flurry_tap',
+  'confirm',
+];
+
+/** Deterministic Mulberry32 PRNG for reproducible runs & unit tests. */
+function createRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function nowEpochMs(): number {
+  return Date.now();
+}
+
+function pickRandom<T>(rng: () => number, items: readonly T[]): T {
+  return items[Math.floor(rng() * items.length) % items.length];
+}
+
+function isBossCharacter(id: CharacterId): boolean {
+  return (VILLAIN_IDS as readonly string[]).includes(id);
+}
+
+/**
+ * Optional decoupled adapter allowing Wave 3 `integrator` to plug in
+ * the dedicated `BossController` without coupling `src/engine/` to `src/bosses/`.
+ */
+export interface BossBridge {
+  spawnBoss: (
+    bossId: CharacterId,
+    context: { issueNumber: number; playerDistance: number; dimension: DimensionId },
+  ) => void;
+  update: (
+    dt: number,
+    context: {
+      playerDistance: number;
+      playerLane: LaneIndex;
+      playerY: number;
+      isSliding: boolean;
+      isAirborne: boolean;
+      isAttacking: boolean;
+      shieldActive: boolean;
+      invulnerable: boolean;
+    },
+  ) => BossSnapshot | null;
+  getSnapshot: () => BossSnapshot | null;
+  getTimeScale?: () => number;
+  handleCounterInput: (windowBonusSec: number) => {
+    hit: boolean;
+    flawless?: boolean;
+    damage: number;
+    scoreDelta?: number;
+    clipHint?: PlayableClipName;
+  };
+  handleFlurryTap: () => {
+    hit: boolean;
+    damage: number;
+    completed: boolean;
+    word?: string;
+  };
+  damageBoss: (amount: number) => void;
+  triggerFlurry: () => void;
+  skipIntro?: () => void;
+  clear: () => void;
+  consumeSpawnedObstacles?: () => ObstacleEntity[];
+  consumeHitPlayer?: () => { hit: boolean; reason?: string } | null;
+}
+
+export interface GameLoopCallbacks {
+  onHudUpdate?: (snapshot: HudSnapshot) => void;
+  onWorldUpdate?: (world: WorldSnapshot) => void;
+  onEvent?: (event: PhysicsEvent) => void;
+  onPopup?: (popup: ComicPopup) => void;
+  onSaveChange?: (save: SaveData) => void;
+  onScreenChange?: (screen: GameScreenState, prev: GameScreenState) => void;
+  onDimensionChange?: (dimension: DimensionId) => void;
+  onTagIn?: (nextId: CharacterId, prevId: CharacterId) => void;
+  onCanvasSize?: () => { width: number; height: number };
+}
+
+export interface GameLoopOptions {
+  save?: SaveData;
+  seed?: number;
+  callbacks?: GameLoopCallbacks;
+  bossBridge?: BossBridge;
+  inputManager?: InputManager;
+  installDebugHooks?: boolean;
+  persistSave?: boolean;
+}
+
+interface InternalBossState {
+  characterId: CharacterId;
+  name: string;
+  shortName: string;
+  phase: BossSnapshot['phase'];
+  hp: number;
+  maxHp: number;
+  maxBars: number;
+  currentBar: number;
+  telegraphType: string;
+  telegraphLane: BossSnapshot['telegraphLane'];
+  telegraphProgress: number;
+  attackCooldown: number;
+  counterWindowOpen: boolean;
+  flurryTimeLeft: number;
+  flurryDuration: number;
+  flurryTaps: number;
+  flurryTargetTaps: number;
+  distanceFromPlayer: number;
+  isDefeated: boolean;
+  accentColor: string;
+  tagline?: string;
+  phaseTimer: number;
+}
+
+/**
+ * Core SpiderDash run state machine, procedural formation generator, squad/perk manager,
+ * fixed-timestep accumulator, and debug-hook host. Cleanly runnable in Node/Vitest.
+ */
+export class GameLoop {
+  private readonly physics: PhysicsController;
+  private readonly input: InputManager;
+  private readonly callbacks: GameLoopCallbacks;
+  private readonly persistSaveEnabled: boolean;
+  private bossBridge?: BossBridge;
+
+  private save: SaveData;
+  private screen: GameScreenState = 'menu';
+  private prevScreenBeforePause: GameScreenState = 'playing';
+
+  private issueNumber = 1;
+  private currentIssue: IssueDef = getIssueDef(1);
+  private targetDistance = 720;
+  private dimension: DimensionId = 'brooklyn_sunset';
+  private isEndless = false;
+
+  // Deterministic RNG & procedural track generation state.
+  private baseSeed: number;
+  private rng: () => number;
+  private nextSegmentId = 1;
+  private nextSegmentIndex = 0;
+  private nextEntityId = 1;
+  private generatedEndZ = 0;
+  private currentElevation = 0;
+  private segments: TrackSegment[] = [];
+  private obstacles: ObstacleEntity[] = [];
+  private pickups: PickupEntity[] = [];
+  private activePortalDistance?: number;
+  private nextEndlessPortalZ = ENDLESS_PORTAL_INTERVAL_M;
+  private nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
+  private endlessDimensionIndex = 0;
+  private endlessBossIndex = 0;
+  private rowCounter = 0;
+
+  // Fixed-timestep & animation loop.
+  private accumulator = 0;
+  private rafId: number | null = null;
+  private lastRafMs = 0;
+  private debugTimeScale = 1.0;
+  private hudEmitAccum = 0;
+  private hudDirty = true;
+  private smoothedFps = 60;
+
+  // Run scoring, currency & combo state.
+  private score = 0;
+  private vialsRun = 0;
+  private iso8Run = 0;
+  private enemiesDefeatedRun = 0;
+  private combo = 0;
+  private maxCombo = 0;
+  private comboTimerSec = 0;
+  private nearMissStreak = 0;
+  private elapsedSec = 0;
+  private defeatReason?: string;
+  private isNewBest = false;
+  private starsEarned: 0 | 1 | 2 | 3 = 0;
+  private manualInvulnerable = false;
+  private postTagInvulnSec = 0;
+  private activePowerUps: ActivePowerUp[] = [];
+  private popups: ComicPopup[] = [];
+  private nextPopupId = 1;
+
+  // Squad & tag-in state.
+  private squad: SquadMemberState[] = [];
+  private activeSquadIndex = 0;
+  private tagInTimerSec = 0;
+  private tagSwapCooldownSec = 0;
+  private pendingTagTargetIndex = -1;
+  private milesBufferAvailable = false;
+
+  // Boss state (fallback when no external BossBridge is attached).
+  private bossSpawnedForRun = false;
+  private bossDefeatedId?: CharacterId;
+  private internalBoss: InternalBossState | null = null;
+  private cachedBossSnapshot: BossSnapshot | null = null;
+  private bossIntroTimerSec = 0;
+  private activeOverrideClip: PlayableClipName | null = null;
+  private overrideClipTimerSec = 0;
+  private debugHooks?: DebugHooks;
+  private debugHooksInstalled = false;
+
+  constructor(options: GameLoopOptions = {}) {
+    this.save = options.save ?? loadSave();
+    this.baseSeed = options.seed ?? 0x51a7e209;
+    this.rng = createRng(this.baseSeed);
+    this.callbacks = options.callbacks ?? {};
+    this.bossBridge = options.bossBridge;
+    this.persistSaveEnabled = options.persistSave ?? true;
+
+    this.dimension = getIssueDef(1).dimension;
+    this.physics = new PhysicsController(this.dimension);
+    this.input =
+      options.inputManager ??
+      new InputManager({
+        touchSensitivity: this.save.settings.touchSensitivity,
+      });
+
+    this.input.setContextResolver(() => this.buildInputContext());
+    this.input.setImmediateActionListener((action) => this.handleImmediateAction(action));
+    this.initSquadFromSave();
+    this.seedInitialTrack();
+
+    const shouldInstallDebug = options.installDebugHooks ?? true;
+    if (shouldInstallDebug && typeof window !== 'undefined') {
+      window.__spiderdashDebug = this.getDebugHooks();
+      this.debugHooksInstalled = true;
+    }
+  }
+
+  public setBossBridge(bridge: BossBridge | undefined): void {
+    this.bossBridge = bridge;
+  }
+
+  public getInputManager(): InputManager {
+    return this.input;
+  }
+
+  public attachInput(el: HTMLElement | null): void {
+    this.input.setTouchSensitivity(this.save.settings.touchSensitivity);
+    this.input.attach(el);
+  }
+
+  public detachInput(): void {
+    this.input.detach();
+  }
+
+  /** Starts the internal browser requestAnimationFrame loop. */
+  public start(): void {
+    if (this.rafId !== null || typeof requestAnimationFrame === 'undefined') {
+      return;
+    }
+    this.lastRafMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tick = (nowMs: number): void => {
+      const rawDt = Math.max(0, (nowMs - this.lastRafMs) / 1000);
+      this.lastRafMs = nowMs;
+      if (rawDt > 0.001) {
+        const instFps = 1 / rawDt;
+        this.smoothedFps = this.smoothedFps * 0.9 + Math.min(120, instFps) * 0.1;
+      }
+      this.step(rawDt);
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  public stop(): void {
+    if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  public destroy(): void {
+    this.stop();
+    this.input.destroy();
+    this.bossBridge?.clear();
+    if (this.debugHooksInstalled && typeof window !== 'undefined') {
+      if (window.__spiderdashDebug === this.debugHooks) {
+        delete window.__spiderdashDebug;
+      }
+      this.debugHooksInstalled = false;
+    }
+  }
+
+  public getSave(): SaveData {
+    return this.save;
+  }
+
+  public setSave(save: SaveData): void {
+    this.save = save;
+    this.input.setTouchSensitivity(save.settings.touchSensitivity);
+    if (this.screen === 'menu' || this.screen === 'hangar' || this.screen === 'story_map') {
+      this.initSquadFromSave();
+    }
+    this.persistAndNotifySave();
+    this.hudDirty = true;
+    this.flushHudIfNeeded(true);
+  }
+
+  public startStoryIssue(issueNumber: number): void {
+    const issue = getIssueDef(clamp(Math.floor(issueNumber), 1, 8));
+    this.isEndless = false;
+    this.issueNumber = issue.number;
+    this.currentIssue = issue;
+    this.targetDistance = issue.targetDistance;
+    this.dimension = issue.dimension;
+    this.resetRunState(issue.speedBase, this.baseSeed + issue.number * 7919);
+    this.setScreen('playing');
+    this.callbacks.onDimensionChange?.(this.dimension);
+    this.pushPopup(`ISSUE #${issue.number}`, issue.title.toUpperCase(), 0.5, 0.24, issue.coverAccent, 'boss', 1800);
+    this.flushHudIfNeeded(true);
+  }
+
+  public startUnlimited(dimension?: DimensionId): void {
+    this.isEndless = true;
+    this.issueNumber = 0;
+    this.currentIssue = getIssueDef(1);
+    this.targetDistance = 0;
+    const startDim = dimension ?? 'brooklyn_sunset';
+    this.dimension = startDim;
+    this.endlessDimensionIndex = Math.max(
+      0,
+      DIMENSION_LIST.findIndex((d) => d.id === startDim),
+    );
+    this.endlessBossIndex = 0;
+    this.nextEndlessPortalZ = ENDLESS_PORTAL_INTERVAL_M;
+    this.nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
+    this.resetRunState(ENDLESS_SPEED_BASE, this.baseSeed + 99123);
+    this.setScreen('playing');
+    this.callbacks.onDimensionChange?.(this.dimension);
+    this.pushPopup('UNLIMITED RUN!', startDim.replace(/_/g, ' ').toUpperCase(), 0.5, 0.24, '#ffd43b', 'boss', 1700);
+    this.flushHudIfNeeded(true);
+  }
+
+  public pause(): void {
+    if (
+      this.screen === 'playing' ||
+      this.screen === 'boss_intro' ||
+      this.screen === 'boss_flurry' ||
+      this.screen === 'tag_in'
+    ) {
+      this.prevScreenBeforePause = this.screen;
+      this.setScreen('paused');
+      this.flushHudIfNeeded(true);
+    }
+  }
+
+  public resume(): void {
+    if (this.screen === 'paused') {
+      this.setScreen(this.prevScreenBeforePause);
+      this.flushHudIfNeeded(true);
+    }
+  }
+
+  public quitToMenu(): void {
+    this.bossBridge?.clear();
+    this.internalBoss = null;
+    this.cachedBossSnapshot = null;
+    this.input.reset();
+    this.initSquadFromSave();
+    this.setScreen('menu');
+    this.flushHudIfNeeded(true);
+  }
+
+  public openStoryMap(): void {
+    this.setScreen('story_map');
+    this.flushHudIfNeeded(true);
+  }
+
+  public openHangar(): void {
+    this.setScreen('hangar');
+    this.flushHudIfNeeded(true);
+  }
+
+  /** Fixed-timestep accumulator step (`dt` clamped to 0.05s). */
+  public step(rawDtSeconds: number): void {
+    const clampedDt = clamp(Number.isFinite(rawDtSeconds) ? rawDtSeconds : 0, 0, MAX_FRAME_DT);
+
+    // Prune expired popups even when paused or on summary screens.
+    this.prunePopups();
+
+    if (
+      this.screen === 'menu' ||
+      this.screen === 'story_map' ||
+      this.screen === 'hangar' ||
+      this.screen === 'paused' ||
+      this.screen === 'victory' ||
+      this.screen === 'gameover'
+    ) {
+      this.consumeMenuShortcuts();
+      this.hudEmitAccum += clampedDt;
+      this.flushHudIfNeeded(false);
+      return;
+    }
+
+    const slowmoScale = this.hasPowerUp('slowmo') ? 0.62 : 1.0;
+    const bossScale = this.getBossTimeScale();
+    const effectiveScale = this.debugTimeScale * slowmoScale * bossScale;
+
+    this.accumulator += clampedDt * effectiveScale;
+    let substeps = 0;
+    while (this.accumulator >= DT && substeps < 6) {
+      this.fixedTick(DT);
+      this.accumulator -= DT;
+      substeps += 1;
+    }
+
+    // Also allow pause input immediately even if accumulator was sub-tick.
+    this.checkPauseInput();
+
+    this.callbacks.onWorldUpdate?.(this.getWorldSnapshot());
+    this.hudEmitAccum += clampedDt;
+    this.flushHudIfNeeded(false);
+  }
+
+  public triggerBossCounterInput(): boolean {
+    const activeChar = this.getActiveCharacterId();
+    const charDef = getCharacterDef(activeChar);
+    const level = getCharacterLevel(this.save, activeChar);
+    const counterBonus =
+      charDef.perk.type === 'counter_window'
+        ? charDef.perk.value + (level - 1) * charDef.perk.perLevel
+        : 0;
+
+    if (this.bossBridge) {
+      const snap = this.bossBridge.getSnapshot();
+      if (!snap || (!snap.counterWindowOpen && snap.phase !== 'vulnerable')) {
+        return false;
+      }
+      const res = this.bossBridge.handleCounterInput(counterBonus);
+      if (res.hit) {
+        const pts = Math.round((res.scoreDelta ?? BOSS_COUNTER_SCORE) * this.getTotalMultiplier());
+        this.score += pts;
+        this.incrementCombo(3);
+        this.setOverrideClip(res.clipHint ?? 'counter', 0.45);
+        this.save.stats.totalFlawlessCounters += res.flawless ? 1 : 0;
+        this.pushPopup('COUNTER!', `+${pts}`, 0.5, 0.32, '#48f0ff', 'counter', 1000);
+        this.hudDirty = true;
+        return true;
+      }
+      return false;
+    }
+
+    const boss = this.internalBoss;
+    if (!boss || !boss.counterWindowOpen) {
+      return false;
+    }
+    boss.counterWindowOpen = false;
+    boss.hp = Math.max(0, boss.hp - Math.ceil(boss.maxHp / boss.maxBars));
+    boss.currentBar = Math.max(0, Math.ceil((boss.hp / boss.maxHp) * boss.maxBars));
+    boss.phase = boss.hp <= Math.ceil(boss.maxHp / boss.maxBars) ? 'flurry' : 'stagger';
+    boss.phaseTimer = boss.phase === 'flurry' ? BOSS_FLURRY_DURATION_SEC : 1.1;
+    const pts = Math.round(BOSS_COUNTER_SCORE * this.getTotalMultiplier());
+    this.score += pts;
+    this.incrementCombo(3);
+    this.setOverrideClip('counter', 0.45);
+    this.save.stats.totalFlawlessCounters += 1;
+    this.pushPopup('COUNTER!', `+${pts}`, 0.5, 0.32, '#48f0ff', 'counter', 1000);
+    if (boss.phase === 'flurry') {
+      boss.flurryTimeLeft = BOSS_FLURRY_DURATION_SEC;
+      this.setScreen('boss_flurry');
+      this.pushPopup('FLURRY!', 'TAP RAPIDLY!', 0.5, 0.25, '#ffd43b', 'boss', 1200);
+    }
+    this.syncInternalBossSnapshot();
+    this.hudDirty = true;
+    return true;
+  }
+
+  public triggerFlurryTap(): boolean {
+    if (this.screen !== 'boss_flurry') {
+      return false;
+    }
+    this.setOverrideClip('flurry', 0.25);
+
+    if (this.bossBridge) {
+      const res = this.bossBridge.handleFlurryTap();
+      if (res.hit) {
+        const word = res.word ?? pickRandom(this.rng, FLURRY_WORDS);
+        const pts = Math.round(250 * this.getTotalMultiplier());
+        this.score += pts;
+        this.incrementCombo(1);
+        this.pushPopup(
+          word,
+          `+${pts}`,
+          0.35 + this.rng() * 0.3,
+          0.32 + this.rng() * 0.18,
+          '#ffd43b',
+          'onomatopoeia',
+          520,
+        );
+        if (res.completed) {
+          this.handleBossDefeated();
+        }
+        this.hudDirty = true;
+        return true;
+      }
+      return false;
+    }
+
+    const boss = this.internalBoss;
+    if (!boss || boss.phase !== 'flurry') {
+      return false;
+    }
+    boss.flurryTaps += 1;
+    const word = FLURRY_WORDS[(boss.flurryTaps - 1) % FLURRY_WORDS.length];
+    const pts = Math.round(250 * this.getTotalMultiplier());
+    this.score += pts;
+    this.incrementCombo(1);
+    this.pushPopup(
+      word,
+      `+${pts}`,
+      0.35 + this.rng() * 0.3,
+      0.32 + this.rng() * 0.18,
+      '#ffd43b',
+      'onomatopoeia',
+      520,
+    );
+
+    if (boss.flurryTaps >= boss.flurryTargetTaps) {
+      boss.hp = 0;
+      boss.currentBar = 0;
+      boss.phase = 'defeated';
+      boss.isDefeated = true;
+      this.syncInternalBossSnapshot();
+      this.handleBossDefeated();
+    } else {
+      this.syncInternalBossSnapshot();
+    }
+    this.hudDirty = true;
+    return true;
+  }
+
+  public triggerTagSwap(): boolean {
+    if (!this.canTagSwap()) {
+      return false;
+    }
+    const nextIdx = this.findNextLivingSquadIndex();
+    if (nextIdx === -1 || nextIdx === this.activeSquadIndex) {
+      return false;
+    }
+    this.beginTagIn(nextIdx);
+    return true;
+  }
+
+  public getWorldSnapshot(): WorldSnapshot {
+    const p = this.physics.getState();
+    return {
+      distance: p.distance,
+      speed: p.speed,
+      mode: p.runMode,
+      dimension: this.dimension,
+      lane: p.lane,
+      playerY: p.y,
+      segments: this.segments.map((seg) => ({ ...seg })),
+      obstacles: this.obstacles.map((obs) => ({ ...obs })),
+      pickups: this.pickups.map((pk) => ({ ...pk })),
+      activePortalDistance: this.activePortalDistance,
+    };
+  }
+
+  /** Returns the latest deterministic physics state (exact interpolated X/Y, swing phase, stumble timers). */
+  public getPhysicsState() {
+    return this.physics.getState();
+  }
+
+  public getHudSnapshot(): HudSnapshot {
+    const p = this.physics.getState();
+    const activeChar = this.getActiveCharacterId();
+    const baseMultiplier = getCharacterMultiplier(this.save, activeChar);
+    const squadMultiplier = getSquadMultiplier(this.save);
+    const totalMultiplier = this.getTotalMultiplier();
+    const comboWindow = this.getComboWindowSec();
+    const progress =
+      !this.isEndless && this.targetDistance > 0
+        ? clamp(p.distance / this.targetDistance, 0, 1)
+        : 0;
+    const speedBase = this.isEndless ? ENDLESS_SPEED_BASE : this.currentIssue.speedBase;
+    const speedMax = this.isEndless ? ENDLESS_SPEED_MAX : this.currentIssue.speedMax;
+    const speedRatio = clamp((p.speed - speedBase) / Math.max(1, speedMax - speedBase), 0, 1);
+    const activeMember = this.squad[this.activeSquadIndex];
+    const bestScore = this.isEndless
+      ? this.save.bestEndlessScore
+      : (this.save.bestScores[this.issueNumber] ?? 0);
+
+    return {
+      screen: this.screen,
+      issueNumber: this.issueNumber,
+      issueTitle: this.isEndless ? 'Unlimited Run' : this.currentIssue.title,
+      dimension: this.dimension,
+      runMode: p.runMode,
+      score: Math.floor(this.score),
+      bestScore: Math.max(bestScore, Math.floor(this.score)),
+      distance: Math.floor(p.distance),
+      targetDistance: this.targetDistance,
+      progress,
+      vials: this.vialsRun,
+      iso8: this.iso8Run,
+      combo: this.combo,
+      maxCombo: this.maxCombo,
+      comboTimer: comboWindow > 0 ? clamp(this.comboTimerSec / comboWindow, 0, 1) : 0,
+      baseMultiplier,
+      squadMultiplier,
+      totalMultiplier,
+      activeCharacterId: activeChar,
+      squad: this.squad.map((m) => ({ ...m })),
+      hp: activeMember ? activeMember.hp : 0,
+      maxHp: activeMember ? activeMember.maxHp : 2,
+      invulnerable: this.isPlayerInvulnerable(),
+      nearMissStreak: this.nearMissStreak,
+      starsEarned: this.starsEarned,
+      activePowerUps: this.activePowerUps.map((pu) => ({ ...pu })),
+      popups: this.popups.map((pop) => ({ ...pop })),
+      boss: this.cachedBossSnapshot ? { ...this.cachedBossSnapshot } : null,
+      lane: p.lane,
+      speed: Number(p.speed.toFixed(1)),
+      speedRatio,
+      isAirborne: p.isAirborne,
+      isSliding: p.isSliding,
+      isAttacking: p.isAttacking || this.activeOverrideClip === 'attack',
+      canTagSwap: this.canTagSwap(),
+      tagSwapCooldown: Number(this.tagSwapCooldownSec.toFixed(2)),
+      isNewBest: this.isNewBest,
+      defeatReason: this.defeatReason,
+      fps: Math.round(this.smoothedFps),
+      audioMuted: this.save.settings.muted,
+      elapsedSec: Number(this.elapsedSec.toFixed(2)),
+    };
+  }
+
+  public getActiveClip(): PlayableClipName {
+    if (this.activeOverrideClip) {
+      return this.activeOverrideClip;
+    }
+    if (this.screen === 'menu' || this.screen === 'hangar' || this.screen === 'story_map') {
+      return 'idle';
+    }
+    if (this.screen === 'tag_in') {
+      return 'tag_in';
+    }
+    if (this.screen === 'boss_flurry') {
+      return 'flurry';
+    }
+    return this.physics.getState().activeClip;
+  }
+
+  public getDebugHooks(): DebugHooks {
+    if (!this.debugHooks) {
+      this.debugHooks = {
+        getState: () => this.getHudSnapshot(),
+        getSave: () => this.save,
+        getWorld: () => this.getWorldSnapshot(),
+        startIssue: (issueNumber) => this.startStoryIssue(issueNumber),
+        startEndless: (dimension) => this.startUnlimited(dimension),
+        setScreen: (screen) => {
+          this.setScreen(screen);
+          this.flushHudIfNeeded(true);
+        },
+        setCharacter: (id) => {
+          const idx = this.squad.findIndex((m) => m.id === id);
+          if (idx >= 0) {
+            this.squad.forEach((m, i) => {
+              m.isActive = i === idx;
+            });
+            this.activeSquadIndex = idx;
+          } else {
+            const def = getCharacterDef(id);
+            const entry: SquadMemberState = {
+              id,
+              level: getCharacterLevel(this.save, id),
+              hp: 2,
+              maxHp: 2,
+              isKo: false,
+              isActive: true,
+              perkLabel: def.perk.label,
+              multiplier: getCharacterMultiplier(this.save, id),
+            };
+            this.squad.forEach((m) => {
+              m.isActive = false;
+            });
+            if (this.squad.length > 0) {
+              this.squad[0] = entry;
+              this.activeSquadIndex = 0;
+            } else {
+              this.squad.push(entry);
+              this.activeSquadIndex = 0;
+            }
+          }
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setSquad: (ids) => {
+          this.save = setSaveSquad(this.save, ids);
+          this.initSquadFromSave();
+          this.persistAndNotifySave();
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setDistance: (distance) => {
+          this.physics.setPosition(distance);
+          this.ensureTrackGenerated();
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setScore: (score) => {
+          this.score = Math.max(0, Math.floor(score));
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setMode: (mode) => {
+          const evt = this.physics.setMode(mode);
+          if (evt) {
+            this.callbacks.onEvent?.(evt);
+          }
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setDimension: (dimension) => {
+          this.dimension = dimension;
+          this.physics.setDimension(dimension);
+          this.callbacks.onDimensionChange?.(dimension);
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setInvulnerable: (enabled) => {
+          this.manualInvulnerable = enabled;
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        grantPowerUp: (type, durationSec) => {
+          this.activatePowerUp(type, durationSec);
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        spawnObstacle: (kind, lane, distanceAhead) => {
+          const p = this.physics.getState();
+          this.obstacles.push(this.createObstacle(kind, lane, p.distance + distanceAhead, p.lastGroundY));
+          this.callbacks.onWorldUpdate?.(this.getWorldSnapshot());
+        },
+        spawnBossNow: (bossId) => {
+          const chosen = bossId ?? this.currentIssue.bossId ?? 'green_goblin';
+          this.spawnBoss(chosen);
+          this.flushHudIfNeeded(true);
+        },
+        damageBoss: (amount) => {
+          this.damageActiveBoss(amount);
+          this.flushHudIfNeeded(true);
+        },
+        triggerFlurry: () => {
+          this.forceBossFlurry();
+          this.flushHudIfNeeded(true);
+        },
+        triggerTagIn: () => {
+          const nextIdx = this.findNextLivingSquadIndex();
+          if (nextIdx !== -1) {
+            this.beginTagIn(nextIdx);
+          } else if (this.squad.length > 0) {
+            this.squad[this.activeSquadIndex].isKo = false;
+            this.squad[this.activeSquadIndex].hp = this.squad[this.activeSquadIndex].maxHp;
+            this.beginTagIn(this.activeSquadIndex);
+          }
+          this.flushHudIfNeeded(true);
+        },
+        triggerVictory: () => {
+          this.completeIssueVictory();
+          this.flushHudIfNeeded(true);
+        },
+        triggerGameOver: (reason = 'debug') => {
+          this.triggerRunGameOver(reason);
+          this.flushHudIfNeeded(true);
+        },
+        unlockAll: (enabled) => {
+          this.save = unlockAllSandbox(this.save, enabled);
+          this.persistAndNotifySave();
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        addCurrency: (vials, iso8 = 0) => {
+          this.save = addCurrency(this.save, vials, iso8);
+          this.persistAndNotifySave();
+          this.hudDirty = true;
+          this.flushHudIfNeeded(true);
+        },
+        setTimeScale: (scale) => {
+          this.debugTimeScale = clamp(scale, 0.1, 4.0);
+        },
+        sendInput: (action) => {
+          this.input.injectAction(action);
+        },
+        getClipNames: () => [
+          'idle',
+          'run',
+          'dodge_left',
+          'dodge_right',
+          'air_dodge_left',
+          'air_dodge_right',
+          'jump',
+          'flip',
+          'fast_fall',
+          'slide',
+          'web_swing',
+          'wall_crawl',
+          'free_fall',
+          'attack',
+          'counter',
+          'flurry',
+          'stumble',
+          'ko',
+          'tag_in',
+          'boss_hover',
+          'boss_attack',
+          'boss_stagger',
+        ],
+        getActiveClip: () => this.getActiveClip(),
+        getCanvasSize: () => this.callbacks.onCanvasSize?.() ?? { width: 1280, height: 720 },
+      };
+    }
+    return this.debugHooks;
+  }
+
+  private fixedTick(dt: number): void {
+    this.elapsedSec += dt;
+
+    if (this.overrideClipTimerSec > 0) {
+      this.overrideClipTimerSec = Math.max(0, this.overrideClipTimerSec - dt);
+      if (this.overrideClipTimerSec === 0) {
+        this.activeOverrideClip = null;
+      }
+    }
+
+    if (this.postTagInvulnSec > 0) {
+      this.postTagInvulnSec = Math.max(0, this.postTagInvulnSec - dt);
+    }
+
+    if (this.tagSwapCooldownSec > 0) {
+      this.tagSwapCooldownSec = Math.max(0, this.tagSwapCooldownSec - dt);
+    }
+
+    // Tag-in swing transition (1.1s).
+    if (this.screen === 'tag_in') {
+      this.tagInTimerSec = Math.max(0, this.tagInTimerSec - dt);
+      if (this.tagInTimerSec === 0) {
+        this.completeTagInTransition();
+      }
+      this.hudDirty = true;
+      return;
+    }
+
+    // Boss intro banner sequence.
+    if (this.screen === 'boss_intro') {
+      this.bossIntroTimerSec = Math.max(0, this.bossIntroTimerSec - dt);
+      const action = this.input.consumeBuffered(['confirm', 'pause']);
+      if (action === 'pause') {
+        this.pause();
+        return;
+      }
+      if (action === 'confirm' || this.bossIntroTimerSec === 0) {
+        this.dismissBossIntro();
+      }
+      this.hudDirty = true;
+      return;
+    }
+
+    // Rapid-tap comic flurry finisher!
+    if (this.screen === 'boss_flurry') {
+      const action = this.input.consumeBuffered(['flurry_tap', 'attack', 'jump', 'confirm', 'pause']);
+      if (action === 'pause') {
+        this.pause();
+        return;
+      }
+      if (action === 'flurry_tap' || action === 'attack' || action === 'jump' || action === 'confirm') {
+        this.triggerFlurryTap();
+      }
+      this.stepBossDuringFlurry(dt);
+      this.hudDirty = true;
+      return;
+    }
+
+    // Active gameplay tick.
+    if (this.screen !== 'playing') {
+      return;
+    }
+
+    // Decay active power-up timers.
+    this.tickPowerUps(dt);
+
+    // Decay combo window.
+    if (this.combo > 0 && this.comboTimerSec > 0) {
+      this.comboTimerSec = Math.max(0, this.comboTimerSec - dt);
+      if (this.comboTimerSec === 0) {
+        this.combo = 0;
+        this.nearMissStreak = 0;
+      }
+    }
+
+    // Consume buffered inputs from the 160ms ring buffer.
+    let wantLeft = false;
+    let wantRight = false;
+    let wantJump = false;
+    let wantSlide = false;
+    let wantAttack = false;
+
+    const action = this.input.consumeBuffered(CONSUMABLE_ACTIONS);
+    if (action === 'pause') {
+      this.pause();
+      return;
+    } else if (action === 'tag_swap') {
+      if (this.triggerTagSwap()) {
+        return;
+      }
+    } else if (action === 'left') {
+      wantLeft = true;
+    } else if (action === 'right') {
+      wantRight = true;
+    } else if (action === 'jump') {
+      if (!this.tryCounterIfWindowOpen()) {
+        wantJump = true;
+      }
+    } else if (action === 'slide') {
+      wantSlide = true;
+    } else if (action === 'attack' || action === 'flurry_tap') {
+      if (!this.tryCounterIfWindowOpen()) {
+        wantAttack = true;
+      }
+    }
+
+    // Update target speed progression & ensure track extends well ahead.
+    const physBefore = this.physics.getState();
+    const targetSpeed = this.computeTargetSpeed(physBefore.distance);
+    const activeChar = this.getActiveCharacterId();
+    const charDef = getCharacterDef(activeChar);
+    const charLevel = getCharacterLevel(this.save, activeChar);
+    const passiveMagnetRadius =
+      charDef.perk.type === 'vial_magnet'
+        ? charDef.perk.value + (charLevel - 1) * charDef.perk.perLevel
+        : 0;
+
+    // Step deterministic physics kernel.
+    const events = this.physics.step({
+      targetSpeed,
+      left: wantLeft,
+      right: wantRight,
+      jump: wantJump,
+      slide: wantSlide,
+      attack: wantAttack,
+      holdActive: this.input.isHoldActive(),
+      traversalStyle: charDef.traversalStyle,
+      shieldActive: this.hasPowerUp('shield'),
+      gauntletsActive: this.hasPowerUp('gauntlets'),
+      magnetActive: this.hasPowerUp('magnet'),
+      passiveMagnetRadius,
+      invulnerable: this.isPlayerInvulnerable(),
+      segments: this.segments,
+      obstacles: this.obstacles,
+      pickups: this.pickups,
+      dt,
+    });
+
+    const physAfter = this.physics.getState();
+
+    // Passive distance score.
+    const distDelta = Math.max(0, physAfter.distance - physBefore.distance);
+    this.score += distDelta * 2.5 * this.getTotalMultiplier();
+
+    // Process physics event stream.
+    for (let i = 0; i < events.length; i++) {
+      this.handlePhysicsEvent(events[i]);
+    }
+
+    // Update active boss encounter (external BossBridge or built-in fallback).
+    this.stepBoss(dt);
+
+    // Check Story/Unlimited progression triggers.
+    this.checkRunProgression(physAfter.distance);
+
+    // Generate track ahead & prune past segments/entities.
+    this.ensureTrackGenerated();
+    this.pruneBehindPlayer(physAfter.distance);
+
+    this.hudDirty = true;
+  }
+
+  private handlePhysicsEvent(evt: PhysicsEvent): void {
+    this.callbacks.onEvent?.(evt);
+
+    switch (evt.type) {
+      case 'vial_pickup': {
+        const count = Math.max(1, evt.value ?? 1);
+        this.vialsRun += count;
+        this.score += (evt.scoreDelta ?? 50) * this.getTotalMultiplier();
+        this.hudDirty = true;
+        break;
+      }
+      case 'iso8_pickup': {
+        const count = Math.max(1, evt.value ?? 1);
+        this.iso8Run += count;
+        this.score += (evt.scoreDelta ?? 300) * this.getTotalMultiplier();
+        this.pushPopup('ISO-8!', `+${count}`, 0.52, 0.36, '#38d9ff', 'bonus', 760);
+        break;
+      }
+      case 'powerup_pickup': {
+        if (evt.powerUpType) {
+          this.activatePowerUp(evt.powerUpType);
+          const labels: Record<PowerUpType, string> = {
+            shield: 'SPIDER-SHIELD!',
+            gauntlets: 'WEB-GAUNTLETS!',
+            magnet: 'VIAL MAGNET!',
+            slowmo: 'SPIDER-SENSE!',
+            boost2x: '2X SCORE!',
+          };
+          this.pushPopup(labels[evt.powerUpType], undefined, 0.5, 0.3, '#48f0ff', 'bonus', 900);
+        }
+        break;
+      }
+      case 'ring_pass': {
+        const isSpot = getCharacterDef(this.getActiveCharacterId()).perk.type === 'portal_dash';
+        const spotMult =
+          isSpot && evt.pickupKind === 'portal_orb'
+            ? 1 + this.getActivePerkValue()
+            : 1;
+        this.incrementCombo(evt.comboDelta ?? 3);
+        const pts = Math.round((evt.scoreDelta ?? 500) * spotMult * this.getTotalMultiplier());
+        this.score += pts;
+        this.pushPopup(
+          evt.pickupKind === 'portal_orb' ? 'PORTAL RING!' : 'RING BONUS!',
+          `+${pts}`,
+          0.5,
+          0.34,
+          evt.pickupKind === 'portal_orb' ? '#c084ff' : '#ffd43b',
+          'bonus',
+          850,
+        );
+        break;
+      }
+      case 'smash': {
+        this.enemiesDefeatedRun += 1;
+        const activeDef = getCharacterDef(this.getActiveCharacterId());
+        const smashPerkMult =
+          activeDef.perk.type === 'gauntlet_power' ? 1 + this.getActivePerkValue() : 1;
+        this.incrementCombo(evt.comboDelta ?? 1);
+        const pts = Math.round((evt.scoreDelta ?? 250) * smashPerkMult * this.getTotalMultiplier());
+        this.score += pts;
+        this.pushPopup(
+          pickRandom(this.rng, ['SMASH!', 'POW!', 'WHAM!']),
+          `+${pts}`,
+          0.5,
+          0.38,
+          '#ff9233',
+          'hit',
+          680,
+        );
+        break;
+      }
+      case 'near_miss': {
+        this.nearMissStreak += 1;
+        this.incrementCombo(evt.comboDelta ?? 1);
+        const slowmoBonus = this.hasPowerUp('slowmo') &&
+          getCharacterDef(this.getActiveCharacterId()).perk.type === 'slowmo_bonus'
+          ? 1.25
+          : 1;
+        const pts = Math.round((evt.scoreDelta ?? 150) * slowmoBonus * this.getTotalMultiplier());
+        this.score += pts;
+        this.pushPopup('NEAR MISS!', `+${pts}`, 0.5, 0.4, '#ffd43b', 'combo', 650);
+        break;
+      }
+      case 'shield_break': {
+        this.removePowerUp('shield');
+        this.pushPopup('SHIELD BREAK!', undefined, 0.5, 0.36, '#38d9ff', 'warning', 780);
+        break;
+      }
+      case 'stumble': {
+        // Miles Morales perk: Venom Buffer cushions the first stumble break cleanly!
+        if (this.milesBufferAvailable) {
+          this.milesBufferAvailable = false;
+          this.pushPopup('VENOM BUFFER!', 'STUMBLE SAVED', 0.5, 0.36, '#ff4866', 'bonus', 820);
+        } else {
+          const member = this.squad[this.activeSquadIndex];
+          if (member) {
+            member.hp = Math.max(1, member.hp - 1);
+          }
+          this.pushPopup('WATCH OUT!', 'STUMBLE', 0.5, 0.36, '#ff4866', 'warning', 760);
+        }
+        break;
+      }
+      case 'ko': {
+        this.handleActiveSpiderKo(evt.reason ?? 'collision');
+        break;
+      }
+      case 'swing_release': {
+        if (evt.peakBonus) {
+          this.incrementCombo(1);
+          this.pushPopup('PEAK LAUNCH!', 'THWIP!', 0.5, 0.32, '#ffd43b', 'onomatopoeia', 650);
+        }
+        break;
+      }
+      case 'wall_vault': {
+        this.pushPopup('VAULT!', undefined, 0.5, 0.34, '#ffffff', 'onomatopoeia', 600);
+        break;
+      }
+      case 'dimension_change': {
+        if (evt.dimension) {
+          this.dimension = evt.dimension;
+          this.callbacks.onDimensionChange?.(evt.dimension);
+          this.pushPopup(
+            evt.dimension.replace(/_/g, ' ').toUpperCase(),
+            'DIMENSION SHIFT',
+            0.5,
+            0.26,
+            '#c084ff',
+            'boss',
+            1200,
+          );
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private handleActiveSpiderKo(reason: string): void {
+    const member = this.squad[this.activeSquadIndex];
+    if (member) {
+      member.hp = 0;
+      member.isKo = true;
+      member.isActive = false;
+    }
+    this.combo = 0;
+    this.nearMissStreak = 0;
+
+    const nextIdx = this.findNextLivingSquadIndex();
+    if (nextIdx !== -1) {
+      this.beginTagIn(nextIdx);
+      return;
+    }
+    this.triggerRunGameOver(reason);
+  }
+
+  private beginTagIn(targetIndex: number): void {
+    this.pendingTagTargetIndex = targetIndex;
+    this.tagInTimerSec = TAG_IN_DURATION_SEC;
+    this.tagSwapCooldownSec = TAG_SWAP_COOLDOWN_SEC;
+    this.setOverrideClip('tag_in', TAG_IN_DURATION_SEC);
+    const prevId = this.getActiveCharacterId();
+    const nextId = this.squad[targetIndex]?.id ?? prevId;
+    this.pushPopup('TAG IN!', getCharacterDef(nextId).shortName.toUpperCase(), 0.5, 0.3, '#ffd43b', 'boss', 1000);
+    this.setScreen('tag_in');
+    this.callbacks.onTagIn?.(nextId, prevId);
+  }
+
+  private completeTagInTransition(): void {
+    const prevIdx = this.activeSquadIndex;
+    const nextIdx =
+      this.pendingTagTargetIndex >= 0 && this.pendingTagTargetIndex < this.squad.length
+        ? this.pendingTagTargetIndex
+        : prevIdx;
+    this.pendingTagTargetIndex = -1;
+
+    this.squad.forEach((m, i) => {
+      m.isActive = i === nextIdx;
+    });
+    this.activeSquadIndex = nextIdx;
+    this.physics.clearKo();
+    this.postTagInvulnSec = 2.0;
+
+    // Clear obstacles immediately in front of the player so tag-in always feels heroic & fair.
+    const dist = this.physics.getState().distance;
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const obs = this.obstacles[i];
+      if (obs.z >= dist - 2 && obs.z <= dist + 18) {
+        obs.destroyed = true;
+      }
+    }
+
+    this.milesBufferAvailable =
+      getCharacterDef(this.getActiveCharacterId()).perk.type === 'combo_shield';
+
+    this.setScreen('playing');
+  }
+
+  private completeIssueVictory(): void {
+    const p = this.physics.getState();
+    const thresholds = this.currentIssue.starThresholds;
+    const stars: 0 | 1 | 2 | 3 =
+      this.score >= thresholds[2]
+        ? 3
+        : this.score >= thresholds[1]
+          ? 2
+          : 1;
+    this.starsEarned = stars;
+
+    const result = recordIssueComplete(
+      this.save,
+      this.issueNumber,
+      this.score,
+      stars,
+      p.distance,
+      this.vialsRun,
+      this.enemiesDefeatedRun,
+      this.bossDefeatedId,
+    );
+    this.save = result.save;
+    this.isNewBest = result.isNewBest;
+    if (this.iso8Run > 0) {
+      this.save = addCurrency(this.save, 0, this.iso8Run);
+    }
+    this.persistAndNotifySave();
+    this.setScreen('victory');
+    this.pushPopup('ISSUE CLEAR!', `${stars}★`, 0.5, 0.25, '#ffd43b', 'boss', 1600);
+  }
+
+  private triggerRunGameOver(reason: string): void {
+    const p = this.physics.getState();
+    this.defeatReason = reason;
+    const cleanScore = Math.max(0, Math.floor(this.score));
+
+    if (this.isEndless) {
+      this.isNewBest = cleanScore > this.save.bestEndlessScore;
+      this.save = {
+        ...this.save,
+        bestEndlessScore: Math.max(this.save.bestEndlessScore, cleanScore),
+        stats: {
+          ...this.save.stats,
+          totalRuns: this.save.stats.totalRuns + 1,
+          totalDistance: this.save.stats.totalDistance + Math.max(0, Math.floor(p.distance)),
+          totalVialsCollected: this.save.stats.totalVialsCollected + this.vialsRun,
+          totalEnemiesDefeated: this.save.stats.totalEnemiesDefeated + this.enemiesDefeatedRun,
+        },
+        updatedAt: nowEpochMs(),
+      };
+      this.save = addCurrency(this.save, this.vialsRun, this.iso8Run);
+    } else {
+      const prevBest = this.save.bestScores[this.issueNumber] ?? 0;
+      this.isNewBest = cleanScore > prevBest;
+      this.save = {
+        ...this.save,
+        bestScores: {
+          ...this.save.bestScores,
+          [this.issueNumber]: Math.max(prevBest, cleanScore),
+        },
+        stats: {
+          ...this.save.stats,
+          totalRuns: this.save.stats.totalRuns + 1,
+          totalDistance: this.save.stats.totalDistance + Math.max(0, Math.floor(p.distance)),
+          totalVialsCollected: this.save.stats.totalVialsCollected + this.vialsRun,
+          totalEnemiesDefeated: this.save.stats.totalEnemiesDefeated + this.enemiesDefeatedRun,
+        },
+        updatedAt: nowEpochMs(),
+      };
+      this.save = addCurrency(this.save, this.vialsRun, this.iso8Run);
+    }
+    this.persistAndNotifySave();
+    this.setScreen('gameover');
+  }
+
+  private checkRunProgression(distance: number): void {
+    if (!this.isEndless) {
+      const progress = this.targetDistance > 0 ? distance / this.targetDistance : 0;
+      const lastPiece = this.currentIssue.setPieces[this.currentIssue.setPieces.length - 1];
+      const bossStart = lastPiece ? clamp(lastPiece.startProgress, 0.72, 0.85) : 0.8;
+      if (this.currentIssue.bossId && !this.bossSpawnedForRun && progress >= bossStart) {
+        this.spawnBoss(this.currentIssue.bossId);
+      }
+      if (distance >= this.targetDistance) {
+        // If issue has a boss that is still alive, wait for boss defeat or flurry finish!
+        if (this.currentIssue.bossId && this.cachedBossSnapshot && !this.cachedBossSnapshot.isDefeated) {
+          return;
+        }
+        this.completeIssueVictory();
+      }
+    } else {
+      if (distance >= this.nextEndlessBossZ && !this.cachedBossSnapshot) {
+        const villain = VILLAIN_IDS[this.endlessBossIndex % VILLAIN_IDS.length];
+        this.endlessBossIndex += 1;
+        this.nextEndlessBossZ = distance + ENDLESS_BOSS_INTERVAL_M;
+        this.spawnBoss(villain);
+      }
+    }
+  }
+
+  private spawnBoss(bossId: CharacterId): void {
+    this.bossSpawnedForRun = true;
+    const def = getCharacterDef(bossId);
+    const profile = def.bossProfile;
+    this.bossIntroTimerSec = BOSS_INTRO_DURATION_SEC;
+
+    if (this.bossBridge) {
+      this.bossBridge.spawnBoss(bossId, {
+        issueNumber: this.issueNumber,
+        playerDistance: this.physics.getState().distance,
+        dimension: this.dimension,
+      });
+      this.cachedBossSnapshot = this.bossBridge.getSnapshot();
+    } else {
+      const maxHp = profile?.maxHp ?? 120;
+      const maxBars = profile?.phases ?? 3;
+      this.internalBoss = {
+        characterId: bossId,
+        name: def.name,
+        shortName: def.shortName,
+        phase: 'intro',
+        hp: maxHp,
+        maxHp,
+        maxBars,
+        currentBar: maxBars,
+        telegraphType: profile?.projectileLabel ?? 'ATTACK',
+        telegraphLane: 0,
+        telegraphProgress: 0,
+        attackCooldown: 1.5,
+        counterWindowOpen: false,
+        flurryTimeLeft: BOSS_FLURRY_DURATION_SEC,
+        flurryDuration: BOSS_FLURRY_DURATION_SEC,
+        flurryTaps: 0,
+        flurryTargetTaps: profile?.flurryTarget ?? 10,
+        distanceFromPlayer: 18,
+        isDefeated: false,
+        accentColor: def.accentColor,
+        tagline: profile?.tagline,
+        phaseTimer: BOSS_INTRO_DURATION_SEC,
+      };
+      this.syncInternalBossSnapshot();
+    }
+
+    this.pushPopup(
+      `${def.name.toUpperCase()}!`,
+      profile?.tagline ?? 'BOSS SHOWDOWN',
+      0.5,
+      0.24,
+      def.accentColor,
+      'boss',
+      1700,
+    );
+    this.setScreen('boss_intro');
+  }
+
+  private stepBoss(dt: number): void {
+    const p = this.physics.getState();
+
+    if (this.bossBridge) {
+      const snap = this.bossBridge.update(dt, {
+        playerDistance: p.distance,
+        playerLane: p.lane,
+        playerY: p.y,
+        isSliding: p.isSliding,
+        isAirborne: p.isAirborne,
+        isAttacking: p.isAttacking,
+        shieldActive: this.hasPowerUp('shield'),
+        invulnerable: this.isPlayerInvulnerable(),
+      });
+      const spawned = this.bossBridge.consumeSpawnedObstacles?.();
+      if (spawned && spawned.length > 0) {
+        this.obstacles.push(...spawned);
+      }
+      const bossHit = this.bossBridge.consumeHitPlayer?.();
+      if (bossHit?.hit) {
+        if (this.hasPowerUp('shield')) {
+          this.removePowerUp('shield');
+          this.postTagInvulnSec = Math.max(this.postTagInvulnSec, 1.4);
+          this.pushPopup('SHIELD BREAK!', undefined, 0.5, 0.36, '#38d9ff', 'warning', 760);
+        } else if (!this.isPlayerInvulnerable()) {
+          this.handleActiveSpiderKo(bossHit.reason ?? 'boss_attack');
+        }
+      }
+      this.cachedBossSnapshot = snap;
+      if (snap?.phase === 'flurry' && this.screen === 'playing') {
+        this.setScreen('boss_flurry');
+      } else if (snap?.isDefeated && !this.bossDefeatedId) {
+        this.handleBossDefeated();
+      }
+      return;
+    }
+
+    const boss = this.internalBoss;
+    if (!boss || boss.isDefeated) {
+      return;
+    }
+
+    boss.phaseTimer = Math.max(0, boss.phaseTimer - dt);
+
+    if (boss.phase === 'approach') {
+      if (boss.phaseTimer === 0) {
+        boss.phase = 'attack';
+        boss.attackCooldown = 1.6;
+        boss.telegraphProgress = 0;
+        boss.telegraphLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      }
+    } else if (boss.phase === 'attack') {
+      boss.attackCooldown -= dt;
+      boss.telegraphProgress = clamp(1 - boss.attackCooldown / 1.6, 0, 1);
+      if (boss.attackCooldown <= 0) {
+        // Spawn a telegraphed boss projectile ahead and open counter window periodically.
+        const projKind: ObstacleKind =
+          boss.characterId === 'green_goblin'
+            ? 'pumpkin_bomb'
+            : boss.characterId === 'the_spot'
+              ? 'spot_portal'
+              : boss.characterId === 'doc_ock'
+                ? 'tentacle_slam'
+                : 'laser_web_wall';
+        const lane: LaneIndex =
+          boss.telegraphLane === 'all' || boss.telegraphLane === 'overhead' || boss.telegraphLane === undefined
+            ? 0
+            : boss.telegraphLane;
+        this.obstacles.push(this.createObstacle(projKind, lane, p.distance + 28, p.lastGroundY));
+
+        boss.phase = 'vulnerable';
+        boss.counterWindowOpen = true;
+        boss.phaseTimer = 1.45;
+        boss.telegraphProgress = 1;
+        this.pushPopup('COUNTER!', 'SPACE / TAP', 0.5, 0.28, '#48f0ff', 'counter', 1100);
+      }
+    } else if (boss.phase === 'vulnerable') {
+      if (boss.phaseTimer === 0) {
+        boss.counterWindowOpen = false;
+        boss.phase = 'attack';
+        boss.attackCooldown = 1.8;
+        boss.telegraphProgress = 0;
+        boss.telegraphLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      }
+    } else if (boss.phase === 'stagger') {
+      if (boss.phaseTimer === 0) {
+        boss.phase = 'attack';
+        boss.attackCooldown = 1.6;
+        boss.telegraphProgress = 0;
+        boss.telegraphLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      }
+    }
+
+    this.syncInternalBossSnapshot();
+  }
+
+  private stepBossDuringFlurry(dt: number): void {
+    if (this.bossBridge) {
+      const p = this.physics.getState();
+      const snap = this.bossBridge.update(dt, {
+        playerDistance: p.distance,
+        playerLane: p.lane,
+        playerY: p.y,
+        isSliding: false,
+        isAirborne: false,
+        isAttacking: true,
+        shieldActive: this.hasPowerUp('shield'),
+        invulnerable: true,
+      });
+      this.cachedBossSnapshot = snap;
+      if (snap?.isDefeated) {
+        this.handleBossDefeated();
+      }
+      return;
+    }
+
+    const boss = this.internalBoss;
+    if (!boss || boss.phase !== 'flurry') {
+      return;
+    }
+    boss.flurryTimeLeft = Math.max(0, boss.flurryTimeLeft - dt);
+    if (boss.flurryTimeLeft === 0) {
+      boss.hp = 0;
+      boss.currentBar = 0;
+      boss.phase = 'defeated';
+      boss.isDefeated = true;
+      this.syncInternalBossSnapshot();
+      this.handleBossDefeated();
+    } else {
+      this.syncInternalBossSnapshot();
+    }
+  }
+
+  private damageActiveBoss(amount: number): void {
+    if (this.bossBridge) {
+      this.bossBridge.damageBoss(amount);
+      this.cachedBossSnapshot = this.bossBridge.getSnapshot();
+      if (this.cachedBossSnapshot?.isDefeated) {
+        this.handleBossDefeated();
+      } else if (this.cachedBossSnapshot?.phase === 'flurry') {
+        this.setScreen('boss_flurry');
+      }
+      return;
+    }
+    const boss = this.internalBoss;
+    if (!boss || boss.isDefeated) return;
+    boss.hp = Math.max(0, boss.hp - amount);
+    boss.currentBar = Math.max(0, Math.ceil((boss.hp / boss.maxHp) * boss.maxBars));
+    if (boss.hp === 0) {
+      boss.phase = 'defeated';
+      boss.isDefeated = true;
+      this.syncInternalBossSnapshot();
+      this.handleBossDefeated();
+    } else if (boss.hp <= Math.ceil(boss.maxHp / boss.maxBars)) {
+      boss.phase = 'flurry';
+      boss.flurryTimeLeft = BOSS_FLURRY_DURATION_SEC;
+      this.syncInternalBossSnapshot();
+      this.setScreen('boss_flurry');
+    } else {
+      this.syncInternalBossSnapshot();
+    }
+  }
+
+  private forceBossFlurry(): void {
+    if (this.bossBridge) {
+      this.bossBridge.triggerFlurry();
+      this.cachedBossSnapshot = this.bossBridge.getSnapshot();
+      this.setScreen('boss_flurry');
+      return;
+    }
+    if (!this.internalBoss) {
+      this.spawnBoss(this.currentIssue.bossId ?? 'green_goblin');
+    }
+    if (this.internalBoss) {
+      this.internalBoss.phase = 'flurry';
+      this.internalBoss.flurryTimeLeft = BOSS_FLURRY_DURATION_SEC;
+      this.internalBoss.flurryTaps = 0;
+      this.syncInternalBossSnapshot();
+      this.setScreen('boss_flurry');
+    }
+  }
+
+  private handleBossDefeated(): void {
+    const bossId = this.cachedBossSnapshot?.characterId;
+    if (!bossId) return;
+    this.bossDefeatedId = bossId;
+    const bonusPts = Math.round(3500 * this.getTotalMultiplier());
+    this.score += bonusPts;
+    this.vialsRun += 50;
+    this.iso8Run += 2;
+    this.pushPopup('KO! BOSS DEFEATED!', `+${bonusPts}`, 0.5, 0.24, '#ffd43b', 'boss', 1600);
+
+    if (!this.isEndless) {
+      this.completeIssueVictory();
+    } else {
+      if (isBossCharacter(bossId)) {
+        this.save = recordBossDefeat(this.save, bossId);
+        this.persistAndNotifySave();
+      }
+      this.bossBridge?.clear();
+      this.internalBoss = null;
+      this.cachedBossSnapshot = null;
+      this.setScreen('playing');
+    }
+  }
+
+  private tryCounterIfWindowOpen(): boolean {
+    if (this.cachedBossSnapshot?.counterWindowOpen) {
+      return this.triggerBossCounterInput();
+    }
+    return false;
+  }
+
+  private getBossTimeScale(): number {
+    if (this.bossBridge?.getTimeScale) {
+      return clamp(this.bossBridge.getTimeScale(), 0.2, 1.0);
+    }
+    if (this.internalBoss?.counterWindowOpen) {
+      return 0.45;
+    }
+    return 1.0;
+  }
+
+  private syncInternalBossSnapshot(): void {
+    const b = this.internalBoss;
+    if (!b) {
+      this.cachedBossSnapshot = null;
+      return;
+    }
+    this.cachedBossSnapshot = {
+      characterId: b.characterId,
+      name: b.name,
+      shortName: b.shortName,
+      phase: b.phase,
+      hp: b.hp,
+      maxHp: b.maxHp,
+      maxBars: b.maxBars,
+      currentBar: b.currentBar,
+      telegraphType: b.telegraphType,
+      telegraphLane: b.telegraphLane,
+      telegraphProgress: b.telegraphProgress,
+      attackCooldown: b.attackCooldown,
+      counterWindowOpen: b.counterWindowOpen,
+      flurryTimeLeft: b.flurryTimeLeft,
+      flurryDuration: b.flurryDuration,
+      flurryTaps: b.flurryTaps,
+      flurryTargetTaps: b.flurryTargetTaps,
+      distanceFromPlayer: b.distanceFromPlayer,
+      isDefeated: b.isDefeated,
+      accentColor: b.accentColor,
+      tagline: b.tagline,
+    };
+  }
+
+  private resetRunState(startSpeed: number, seed: number): void {
+    this.rng = createRng(seed);
+    this.score = 0;
+    this.vialsRun = 0;
+    this.iso8Run = 0;
+    this.enemiesDefeatedRun = 0;
+    this.combo = 0;
+    this.maxCombo = 0;
+    this.comboTimerSec = 0;
+    this.nearMissStreak = 0;
+    this.elapsedSec = 0;
+    this.defeatReason = undefined;
+    this.isNewBest = false;
+    this.starsEarned = 0;
+    this.postTagInvulnSec = 0;
+    this.tagInTimerSec = 0;
+    this.tagSwapCooldownSec = 0;
+    this.pendingTagTargetIndex = -1;
+    this.activePowerUps = [];
+    this.popups = [];
+    this.activeOverrideClip = null;
+    this.overrideClipTimerSec = 0;
+    this.bossSpawnedForRun = false;
+    this.bossDefeatedId = undefined;
+    this.internalBoss = null;
+    this.cachedBossSnapshot = null;
+    this.bossBridge?.clear();
+    this.accumulator = 0;
+    this.input.reset();
+
+    this.initSquadFromSave();
+    this.physics.reset(this.dimension, startSpeed);
+
+    // Apply starter perks cleanly (Iron Spider shield, Miles Venom Buffer).
+    const activeDef = getCharacterDef(this.getActiveCharacterId());
+    if (activeDef.perk.type === 'starting_shield') {
+      const lvl = getCharacterLevel(this.save, activeDef.id);
+      this.activatePowerUp('shield', 12 + (lvl - 1) * 2);
+    }
+    this.milesBufferAvailable = activeDef.perk.type === 'combo_shield';
+
+    this.seedInitialTrack();
+  }
+
+  private initSquadFromSave(): void {
+    const ids =
+      this.save.activeSquad.length > 0
+        ? this.save.activeSquad.slice(0, 3)
+        : (['miles_morales'] as CharacterId[]);
+    this.squad = ids.map((id, index) => {
+      const def = getCharacterDef(id);
+      return {
+        id,
+        level: getCharacterLevel(this.save, id),
+        hp: 2,
+        maxHp: 2,
+        isKo: false,
+        isActive: index === 0,
+        perkLabel: def.perk.label,
+        multiplier: getCharacterMultiplier(this.save, id),
+      };
+    });
+    this.activeSquadIndex = 0;
+  }
+
+  private getActiveCharacterId(): CharacterId {
+    return this.squad[this.activeSquadIndex]?.id ?? 'miles_morales';
+  }
+
+  private getActivePerkValue(): number {
+    const id = this.getActiveCharacterId();
+    const def = getCharacterDef(id);
+    const lvl = getCharacterLevel(this.save, id);
+    return def.perk.value + (lvl - 1) * def.perk.perLevel;
+  }
+
+  private getComboWindowSec(): number {
+    const id = this.getActiveCharacterId();
+    const def = getCharacterDef(id);
+    const bonus = def.perk.type === 'combo_shield' ? this.getActivePerkValue() : 0;
+    return BASE_COMBO_WINDOW_SEC + bonus;
+  }
+
+  private getTotalMultiplier(): number {
+    const base = getSquadMultiplier(this.save);
+    const comboBonus = 1 + Math.min(4, Math.floor(this.combo / 4) * 0.25);
+    const boost2x = this.hasPowerUp('boost2x') ? 2.0 : 1.0;
+    const def = getCharacterDef(this.getActiveCharacterId());
+    const speedPerk =
+      def.perk.type === 'speed_multiplier'
+        ? 1 + clamp((this.physics.getState().speed - 24) / 30, 0, 1) * this.getActivePerkValue()
+        : 1.0;
+    const docPerk =
+      def.perk.type === 'score_boost' && this.combo >= 3
+        ? 1 + this.getActivePerkValue()
+        : 1.0;
+    return Number((base * comboBonus * boost2x * speedPerk * docPerk).toFixed(2));
+  }
+
+  private incrementCombo(delta: number): void {
+    this.combo += Math.max(1, delta);
+    if (this.combo > this.maxCombo) {
+      this.maxCombo = this.combo;
+    }
+    this.comboTimerSec = this.getComboWindowSec();
+  }
+
+  private hasPowerUp(type: PowerUpType): boolean {
+    return this.activePowerUps.some((p) => p.type === type && p.remainingSec > 0);
+  }
+
+  private activatePowerUp(type: PowerUpType, customDurationSec?: number): void {
+    const def = getCharacterDef(this.getActiveCharacterId());
+    let duration = customDurationSec ?? POWERUP_DURATIONS[type];
+    if (type === 'slowmo' && def.perk.type === 'slowmo_bonus') {
+      duration += this.getActivePerkValue();
+    }
+    const existing = this.activePowerUps.find((p) => p.type === type);
+    if (existing) {
+      existing.remainingSec = duration;
+      existing.durationSec = duration;
+      return;
+    }
+    if (this.activePowerUps.length >= MAX_ACTIVE_POWERUPS) {
+      this.activePowerUps.shift();
+    }
+    this.activePowerUps.push({
+      type,
+      remainingSec: duration,
+      durationSec: duration,
+    });
+  }
+
+  private removePowerUp(type: PowerUpType): void {
+    this.activePowerUps = this.activePowerUps.filter((p) => p.type !== type);
+  }
+
+  private tickPowerUps(dt: number): void {
+    for (let i = this.activePowerUps.length - 1; i >= 0; i--) {
+      const pu = this.activePowerUps[i];
+      pu.remainingSec = Math.max(0, pu.remainingSec - dt);
+      if (pu.remainingSec === 0) {
+        this.activePowerUps.splice(i, 1);
+      }
+    }
+  }
+
+  private isPlayerInvulnerable(): boolean {
+    return (
+      this.manualInvulnerable ||
+      this.postTagInvulnSec > 0 ||
+      this.physics.getState().internalInvulnTimer > 0
+    );
+  }
+
+  private canTagSwap(): boolean {
+    return (
+      this.screen === 'playing' &&
+      this.tagSwapCooldownSec <= 0 &&
+      this.findNextLivingSquadIndex() !== -1
+    );
+  }
+
+  private findNextLivingSquadIndex(): number {
+    for (let offset = 1; offset < this.squad.length; offset++) {
+      const idx = (this.activeSquadIndex + offset) % this.squad.length;
+      if (!this.squad[idx].isKo) {
+        return idx;
+      }
+    }
+    return -1;
+  }
+
+  private computeTargetSpeed(distance: number): number {
+    if (this.isEndless) {
+      const t = clamp(distance / 2400, 0, 1);
+      return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_MAX - ENDLESS_SPEED_BASE) * t;
+    }
+    const progress = this.targetDistance > 0 ? clamp(distance / this.targetDistance, 0, 1) : 0;
+    return this.currentIssue.speedBase + (this.currentIssue.speedMax - this.currentIssue.speedBase) * progress;
+  }
+
+  private setScreen(next: GameScreenState): void {
+    if (this.screen === next) return;
+    const prev = this.screen;
+    this.screen = next;
+    this.hudDirty = true;
+    this.callbacks.onScreenChange?.(next, prev);
+  }
+
+  private setOverrideClip(clip: PlayableClipName, durationSec: number): void {
+    this.activeOverrideClip = clip;
+    this.overrideClipTimerSec = durationSec;
+  }
+
+  private dismissBossIntro(): void {
+    if (this.screen !== 'boss_intro') {
+      return;
+    }
+    this.bossIntroTimerSec = 0;
+    if (this.bossBridge?.skipIntro) {
+      this.bossBridge.skipIntro();
+      this.cachedBossSnapshot = this.bossBridge.getSnapshot();
+    }
+    if (this.internalBoss && this.internalBoss.phase === 'intro') {
+      this.internalBoss.phase = 'approach';
+      this.internalBoss.phaseTimer = 1.2;
+      this.syncInternalBossSnapshot();
+    }
+    this.setScreen('playing');
+  }
+
+  private handleImmediateAction(action: InputAction): void {
+    if (action === 'pause') {
+      if (this.screen === 'paused') {
+        this.input.consumeBuffered(['pause']);
+        this.resume();
+      } else if (
+        this.screen === 'playing' ||
+        this.screen === 'boss_intro' ||
+        this.screen === 'boss_flurry' ||
+        this.screen === 'tag_in'
+      ) {
+        this.input.consumeBuffered(['pause']);
+        this.pause();
+      }
+      return;
+    }
+    if (action === 'flurry_tap' && this.screen === 'boss_flurry') {
+      this.input.consumeBuffered(['flurry_tap']);
+      this.triggerFlurryTap();
+      this.flushHudIfNeeded(true);
+      return;
+    }
+    if (action === 'confirm' && this.screen === 'boss_intro') {
+      this.input.consumeBuffered(['confirm']);
+      this.dismissBossIntro();
+      this.flushHudIfNeeded(true);
+    }
+  }
+
+  private checkPauseInput(): void {
+    if (this.screen === 'playing' || this.screen === 'boss_intro' || this.screen === 'boss_flurry') {
+      const p = this.input.consumeBuffered(['pause']);
+      if (p === 'pause') {
+        this.pause();
+      }
+    }
+  }
+
+  private consumeMenuShortcuts(): void {
+    if (this.screen === 'paused') {
+      const act = this.input.consumeBuffered(['pause', 'confirm']);
+      if (act === 'pause' || act === 'confirm') {
+        this.resume();
+      }
+    } else {
+      this.input.consumeBuffered(['pause']);
+    }
+  }
+
+  private pushPopup(
+    text: string,
+    subtext: string | undefined,
+    x: number,
+    y: number,
+    color: string,
+    style: ComicPopupStyle,
+    durationMs: number,
+  ): void {
+    if (!this.save.settings.comicPopups) {
+      return;
+    }
+    const popup: ComicPopup = {
+      id: `pop_${this.nextPopupId++}`,
+      text,
+      subtext,
+      x,
+      y,
+      color,
+      strokeColor: '#111111',
+      scale: style === 'boss' ? 1.25 : 1.0,
+      createdAt: nowEpochMs(),
+      durationMs,
+      style,
+    };
+    this.popups.push(popup);
+    if (this.popups.length > 8) {
+      this.popups.shift();
+    }
+    this.callbacks.onPopup?.(popup);
+    this.hudDirty = true;
+  }
+
+  private prunePopups(): void {
+    const now = nowEpochMs();
+    const before = this.popups.length;
+    this.popups = this.popups.filter((p) => now - p.createdAt < p.durationMs);
+    if (this.popups.length !== before) {
+      this.hudDirty = true;
+    }
+  }
+
+  private buildInputContext() {
+    const p = this.physics.getState();
+    const hasAttackableInRange = this.obstacles.some(
+      (obs) =>
+        !obs.destroyed &&
+        (obs.requiresAttack || obs.kind === 'drone_hover' || obs.kind === 'turret_red') &&
+        obs.z >= p.distance &&
+        obs.z <= p.distance + 6.5 &&
+        (obs.lane === 'all' || obs.lane === p.lane),
+    );
+    return {
+      screen: this.screen,
+      runMode: p.runMode,
+      bossCounterWindowOpen: Boolean(this.cachedBossSnapshot?.counterWindowOpen),
+      hasAttackableInRange,
+      isAirborne: p.isAirborne,
+      isInSwingZone: p.runMode === 'web_swing',
+    };
+  }
+
+  private persistAndNotifySave(): void {
+    if (this.persistSaveEnabled) {
+      saveSave(this.save);
+    }
+    this.callbacks.onSaveChange?.(this.save);
+  }
+
+  private flushHudIfNeeded(force: boolean): void {
+    if (force || (this.hudDirty && this.hudEmitAccum >= HUD_UPDATE_INTERVAL_SEC)) {
+      this.hudEmitAccum = 0;
+      this.hudDirty = false;
+      this.callbacks.onHudUpdate?.(this.getHudSnapshot());
+    }
+  }
+
+  // ---------- Procedural Track & Iconic Formation Generator ----------
+
+  private seedInitialTrack(): void {
+    this.segments = [];
+    this.obstacles = [];
+    this.pickups = [];
+    this.nextSegmentId = 1;
+    this.nextSegmentIndex = 0;
+    this.nextEntityId = 1;
+    this.generatedEndZ = 0;
+    this.currentElevation = 0;
+    this.rowCounter = 0;
+    this.activePortalDistance = undefined;
+
+    // Clean safe runway opening segment so first 1.5s feel welcoming & iconic!
+    const introSeg: TrackSegment = {
+      id: this.nextSegmentId++,
+      index: this.nextSegmentIndex++,
+      startZ: 0,
+      length: 56,
+      endZ: 56,
+      mode: 'rooftop',
+      dimension: this.dimension,
+      hasGap: false,
+      laneWidth: 2.6,
+      roadWidth: 8.4,
+      elevation: 0,
+      deckY: 0,
+      propsSeed: Math.floor(this.rng() * 100000),
+    };
+    this.segments.push(introSeg);
+    this.generatedEndZ = introSeg.endZ;
+
+    // Iconic opening streak of glowing Yellow Vials guiding the eye forward!
+    for (let i = 0; i < 6; i++) {
+      this.pickups.push(this.createPickup('vial', 0, 14 + i * 3.0, 1.1, introSeg.id, 1));
+    }
+
+    this.ensureTrackGenerated();
+  }
+
+  private resolveSetPieceAt(z: number): { mode: RunMode; dimension: DimensionId; marker?: SetPieceMarker } {
+    if (this.isEndless) {
+      if (z >= this.nextEndlessPortalZ) {
+        this.endlessDimensionIndex = (this.endlessDimensionIndex + 1) % DIMENSION_LIST.length;
+        const nextDim = DIMENSION_LIST[this.endlessDimensionIndex].id;
+        this.activePortalDistance = z;
+        this.nextEndlessPortalZ = z + ENDLESS_PORTAL_INTERVAL_M;
+        return { mode: 'free_fall', dimension: nextDim };
+      }
+      const cyclePos = Math.floor(z / 130) % 4;
+      const mode: RunMode =
+        cyclePos === 1 ? 'web_swing' : cyclePos === 3 ? 'wall_crawl' : 'rooftop';
+      return { mode, dimension: DIMENSION_LIST[this.endlessDimensionIndex].id };
+    }
+
+    const progress = this.targetDistance > 0 ? clamp(z / this.targetDistance, 0, 0.999) : 0;
+    const marker = this.currentIssue.setPieces.find(
+      (sp) => progress >= sp.startProgress && progress < sp.endProgress,
+    );
+    return {
+      mode: marker?.mode ?? 'rooftop',
+      dimension: marker?.dimensionOverride ?? this.currentIssue.dimension,
+      marker,
+    };
+  }
+
+  private ensureTrackGenerated(): void {
+    const playerDist = this.physics.getState().distance;
+    while (this.generatedEndZ < playerDist + TRACK_LOOKAHEAD_M) {
+      const startZ = this.generatedEndZ;
+      const prevSeg = this.segments[this.segments.length - 1];
+      const spec = this.resolveSetPieceAt(startZ);
+      const mode = spec.mode;
+      const dim = spec.dimension;
+
+      const length =
+        mode === 'rooftop'
+          ? 44 + Math.floor(this.rng() * 14)
+          : mode === 'web_swing'
+            ? 60
+            : mode === 'wall_crawl'
+              ? 56
+              : 54;
+
+      const isPortalTransition = Boolean(prevSeg && prevSeg.dimension !== dim);
+      const hasGap =
+        mode === 'rooftop' &&
+        this.nextSegmentIndex > 1 &&
+        this.rng() < 0.58;
+      const gapLength = hasGap ? 8.5 + this.rng() * 3.5 : undefined;
+      const gapStartOffset = hasGap ? length - (gapLength ?? 9) - 10 : undefined;
+
+      // Subtle rooftop elevation changes & occasional ramp launch!
+      const startElev = this.currentElevation;
+      let endElev = startElev;
+      if (mode === 'rooftop' && !hasGap && this.rng() < 0.25) {
+        endElev = clamp(startElev + (this.rng() < 0.5 ? 1.8 : -1.5), -1.5, 3.2);
+      } else if (mode !== 'rooftop') {
+        endElev = 0;
+      }
+
+      const seg: TrackSegment = {
+        id: this.nextSegmentId++,
+        index: this.nextSegmentIndex++,
+        startZ,
+        length,
+        endZ: startZ + length,
+        mode,
+        dimension: dim,
+        hasGap,
+        gapStartOffset,
+        gapLength,
+        laneWidth: 2.6,
+        roadWidth: 8.4,
+        elevation: startElev,
+        deckY: endElev,
+        propsSeed: Math.floor(this.rng() * 100000),
+        hasWebAnchor: mode === 'web_swing',
+        isWallCrawl: mode === 'wall_crawl',
+        isPortalEntry: mode === 'free_fall' || isPortalTransition,
+        isPortalExit: mode === 'free_fall',
+        portalTargetDimension: isPortalTransition ? dim : undefined,
+      };
+
+      this.currentElevation = endElev;
+      this.segments.push(seg);
+      this.generatedEndZ = seg.endZ;
+
+      if (isPortalTransition) {
+        this.activePortalDistance = seg.startZ;
+      }
+
+      this.populateSegment(seg);
+    }
+  }
+
+  private populateSegment(seg: TrackSegment): void {
+    if (seg.mode === 'rooftop') {
+      this.populateRooftopSegment(seg);
+    } else if (seg.mode === 'web_swing') {
+      this.populateWebSwingSegment(seg);
+    } else if (seg.mode === 'wall_crawl') {
+      this.populateWallCrawlSegment(seg);
+    } else if (seg.mode === 'free_fall') {
+      this.populateFreeFallSegment(seg);
+    }
+  }
+
+  private populateRooftopSegment(seg: TrackSegment): void {
+    const gapStartZ = seg.hasGap && seg.gapStartOffset !== undefined
+      ? seg.startZ + seg.gapStartOffset
+      : seg.endZ + 999;
+    const gapEndZ = seg.hasGap && seg.gapLength !== undefined
+      ? gapStartZ + seg.gapLength
+      : seg.endZ + 999;
+
+    // 1. Arc of glowing Yellow Vials across every rooftop gap!
+    if (seg.hasGap && seg.gapStartOffset !== undefined && seg.gapLength !== undefined) {
+      const arcLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      const count = 6;
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1);
+        const z = gapStartZ - 1.5 + t * (seg.gapLength + 3.0);
+        const y = seg.deckY + 1.1 + Math.sin(t * Math.PI) * 3.1;
+        const pk = this.createPickup('vial', arcLane, z, y, seg.id, 1);
+        pk.arcIndex = i;
+        this.pickups.push(pk);
+      }
+    }
+
+    // 2. Iconic obstacle rows before any gap.
+    const rowSpacing = Math.max(12.5, 19 - this.currentIssue.obstacleDensity * 3.8);
+    for (let z = seg.startZ + 9; z < Math.min(seg.endZ - 8, gapStartZ - 5); z += rowSpacing) {
+      this.rowCounter += 1;
+      const surfaceY = this.segmentYAt(seg, z);
+      const roll = this.rng();
+
+      // Signature twin-core blue Oscorp turrets flanking a center vial streak (like screenshot 2!)
+      if (roll < 0.24) {
+        this.obstacles.push(this.createObstacle('turret_blue', -1, z, surfaceY, seg.id));
+        this.obstacles.push(this.createObstacle('turret_blue', 1, z, surfaceY, seg.id));
+        for (let k = -1; k <= 1; k++) {
+          this.pickups.push(this.createPickup('vial', 0, z + k * 2.5, surfaceY + 1.05, seg.id, 1));
+        }
+        // Occasional power-up tucked in the heroic center line!
+        if (this.rowCounter % 4 === 0) {
+          this.spawnPowerUpAt(0, z + 5.5, surfaceY + 1.2, seg.id);
+        }
+        continue;
+      }
+
+      // Guaranteed at least one fair open lane per row.
+      const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      const occupiedLanes = ([-1, 0, 1] as const).filter((l) => l !== freeLane);
+      const useTwo = this.rng() < 0.58;
+      const chosenLanes = useTwo ? occupiedLanes : [pickRandom(this.rng, occupiedLanes)];
+
+      for (const lane of chosenLanes) {
+        const obsRoll = this.rng();
+        let kind: ObstacleKind;
+        if (obsRoll < this.currentIssue.beamChance) {
+          kind = 'laser_beam';
+        } else if (obsRoll < this.currentIssue.beamChance + this.currentIssue.droneChance) {
+          kind = 'drone_hover';
+        } else if (obsRoll < this.currentIssue.beamChance + this.currentIssue.droneChance + this.currentIssue.turretChance) {
+          kind = this.rng() < 0.5 ? 'turret_red' : 'turret_blue';
+        } else {
+          kind = this.rng() < 0.5 ? 'barrier_low' : 'barrier_high';
+        }
+        this.obstacles.push(this.createObstacle(kind, lane, z, surfaceY, seg.id));
+      }
+
+      // Vial line down the free lane!
+      for (let v = 0; v < 3; v++) {
+        this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
+      }
+
+      // Balanced power-up or ISO-8 spawn every ~3-4 rows.
+      if (this.rowCounter % 3 === 0) {
+        if (this.rng() < 0.2) {
+          this.pickups.push(this.createPickup('iso8', freeLane, z + 6, surfaceY + 1.25, seg.id, 1));
+        } else {
+          this.spawnPowerUpAt(freeLane, z + 6, surfaceY + 1.25, seg.id);
+        }
+      }
+    }
+
+    // Add a short landing vial cluster right after gaps!
+    if (seg.hasGap && gapEndZ < seg.endZ - 4) {
+      this.pickups.push(this.createPickup('vial_cluster', 0, gapEndZ + 4, seg.deckY + 1.15, seg.id, 5));
+    }
+  }
+
+  private populateWebSwingSegment(seg: TrackSegment): void {
+    // Chain of Golden Swing Rings arcing across the skyscraper canyon!
+    const ringCount = 3;
+    for (let i = 0; i < ringCount; i++) {
+      const z = seg.startZ + 12 + i * 18;
+      const lane = pickRandom(this.rng, [-1, 0, 1] as const);
+      const y = 6.2 + (i % 2 === 0 ? 1.8 : 0.4);
+      const ring = this.createPickup('golden_ring', lane, z, y, seg.id, 1);
+      ring.ringRadius = 2.65;
+      this.pickups.push(ring);
+
+      // Lead-in vial arc toward each Golden Ring.
+      for (let k = 1; k <= 3; k++) {
+        this.pickups.push(this.createPickup('vial', lane, z - k * 3.0, y - 0.8 + Math.sin(k * 0.7) * 0.9, seg.id, 1));
+      }
+
+      // Occasional mid-air drone hazard offset away from the ring.
+      if (this.rng() < 0.55) {
+        const hazardLane: LaneIndex = lane === 0 ? 1 : 0;
+        this.obstacles.push(this.createObstacle('drone_hover', hazardLane, z + 8, 5.4, seg.id));
+      }
+    }
+  }
+
+  private populateWallCrawlSegment(seg: TrackSegment): void {
+    for (let z = seg.startZ + 10; z < seg.endZ - 8; z += 13) {
+      const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      for (const lane of [-1, 0, 1] as const) {
+        if (lane === freeLane) {
+          this.pickups.push(this.createPickup('vial', lane, z, 1.0, seg.id, 1));
+        } else if (this.rng() < 0.72) {
+          const kind: ObstacleKind = this.rng() < 0.65 ? 'ac_unit' : 'block_full';
+          this.obstacles.push(this.createObstacle(kind, lane, z, 0, seg.id));
+        }
+      }
+    }
+  }
+
+  private populateFreeFallSegment(seg: TrackSegment): void {
+    for (let z = seg.startZ + 10; z < seg.endZ - 8; z += 12) {
+      const ringLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      const orb = this.createPickup('portal_orb', ringLane, z, 0.5, seg.id, 1);
+      orb.ringRadius = 2.3;
+      this.pickups.push(orb);
+
+      const hazardLane: LaneIndex = ringLane === -1 ? 1 : ringLane === 1 ? 0 : -1;
+      this.obstacles.push(this.createObstacle('portal_hazard', hazardLane, z + 5, 0, seg.id));
+    }
+  }
+
+  private segmentYAt(seg: TrackSegment, z: number): number {
+    if (Math.abs(seg.deckY - seg.elevation) <= 0.05 || seg.length <= 0) {
+      return seg.deckY;
+    }
+    const t = clamp((z - seg.startZ) / seg.length, 0, 1);
+    return seg.elevation + (seg.deckY - seg.elevation) * t;
+  }
+
+  private spawnPowerUpAt(lane: LaneIndex, z: number, y: number, segmentId: number): void {
+    const type = pickRandom(this.rng, ALL_POWERUPS);
+    const pk = this.createPickup(type, lane, z, y, segmentId, 1);
+    pk.powerUpType = type;
+    this.pickups.push(pk);
+  }
+
+  private createPickup(
+    kind: PickupKind,
+    lane: LaneIndex,
+    z: number,
+    y: number,
+    segmentId: number | undefined,
+    value: number,
+  ): PickupEntity {
+    return {
+      id: this.nextEntityId++,
+      kind,
+      lane,
+      z,
+      y,
+      value,
+      collected: false,
+      segmentId,
+    };
+  }
+
+  private createObstacle(
+    kind: ObstacleKind,
+    lane: LaneIndex,
+    z: number,
+    baseY: number,
+    segmentId?: number,
+  ): ObstacleEntity {
+    let y = baseY;
+    let width = 1.65;
+    let height = 1.4;
+    let depth = 1.1;
+    let destructible = false;
+    let requiresSlide = false;
+    let requiresJump = false;
+    let requiresAttack = false;
+    let hp = 1;
+
+    switch (kind) {
+      case 'barrier_low':
+        height = 1.15;
+        width = 2.05;
+        depth = 0.85;
+        destructible = true;
+        requiresJump = true;
+        break;
+      case 'barrier_high':
+        height = 1.95;
+        width = 2.0;
+        depth = 0.9;
+        destructible = true;
+        requiresAttack = true;
+        break;
+      case 'block_full':
+        height = 2.6;
+        width = 2.15;
+        depth = 1.6;
+        break;
+      case 'ac_unit':
+        height = 1.5;
+        width = 1.85;
+        depth = 1.3;
+        destructible = true;
+        requiresJump = true;
+        break;
+      case 'turret_red':
+        height = 1.75;
+        width = 1.75;
+        depth = 1.35;
+        destructible = true;
+        requiresAttack = true;
+        break;
+      case 'turret_blue':
+        height = 1.95;
+        width = 2.0;
+        depth = 1.5;
+        destructible = true;
+        hp = 2;
+        break;
+      case 'drone_hover':
+        y = baseY + 1.05;
+        height = 1.2;
+        width = 1.5;
+        depth = 1.2;
+        destructible = true;
+        requiresAttack = true;
+        break;
+      case 'laser_beam':
+      case 'billboard':
+        y = baseY + 1.15;
+        height = 1.4;
+        width = 2.25;
+        depth = 0.65;
+        requiresSlide = true;
+        break;
+      case 'vent_steam':
+        height = 1.35;
+        width = 1.75;
+        depth = 1.2;
+        destructible = true;
+        requiresJump = true;
+        break;
+      case 'portal_hazard':
+        y = baseY;
+        height = 1.8;
+        width = 1.9;
+        depth = 1.1;
+        break;
+      case 'pumpkin_bomb':
+      case 'spot_portal':
+      case 'tentacle_slam':
+      case 'laser_web_wall':
+        height = 1.7;
+        width = 1.85;
+        depth = 1.1;
+        destructible = true;
+        requiresAttack = kind === 'pumpkin_bomb';
+        break;
+    }
+
+    return {
+      id: this.nextEntityId++,
+      kind,
+      lane,
+      widthLanes: 1,
+      z,
+      y,
+      width,
+      height,
+      depth,
+      hit: false,
+      destroyed: false,
+      destructible,
+      requiresSlide,
+      requiresJump,
+      requiresAttack,
+      hp,
+      maxHp: hp,
+      segmentId,
+    };
+  }
+
+  private pruneBehindPlayer(distance: number): void {
+    const cutoff = distance - TRACK_PRUNE_BEHIND_M;
+    this.segments = this.segments.filter((s) => s.endZ >= cutoff);
+    this.obstacles = this.obstacles.filter((o) => o.z >= cutoff && !o.destroyed);
+    this.pickups = this.pickups.filter((p) => p.z >= cutoff && !p.collected);
+    if (this.activePortalDistance !== undefined && this.activePortalDistance < cutoff) {
+      this.activePortalDistance = undefined;
+    }
+  }
+}

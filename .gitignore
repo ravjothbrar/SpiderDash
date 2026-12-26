@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.venv/
+.source-models/
+test-results/
+playwright-report/
+*.log
+tools/rigging/work/
+__pycache__/
+*.pyc

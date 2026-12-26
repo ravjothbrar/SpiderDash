@@ -1,0 +1,468 @@
+import { describe, expect, it } from 'vitest';
+import {
+  COYOTE_TIME,
+  DT,
+  LANE_SWITCH_DURATION,
+  LEDGE_MANTLE_FORGIVENESS,
+  NEAR_MISS_BASE_SCORE,
+  NEAR_MISS_MARGIN,
+  PLAYER_HALF_WIDTH,
+  PLAYER_HEIGHT,
+  PhysicsController,
+  SHIELD_BREAK_INVULN,
+  SLIDE_HEIGHT,
+  SMASH_BASE_SCORE,
+  SMASH_TURRET_SCORE,
+  STUMBLE_INVULN_DURATION,
+  STUMBLE_WINDOW_SEC,
+  SWING_PEAK_BOOST_DURATION,
+  laneToX,
+  type PhysicsEvent,
+  type PhysicsStepInput,
+} from '../../src/engine/PhysicsController';
+import type { ObstacleEntity, TrackSegment } from '../../src/types/game';
+
+function makeSegment(overrides: Partial<TrackSegment> = {}): TrackSegment {
+  const startZ = overrides.startZ ?? 0;
+  const length = overrides.length ?? 200;
+  return {
+    id: overrides.id ?? 1,
+    index: overrides.index ?? 0,
+    startZ,
+    length,
+    endZ: overrides.endZ ?? startZ + length,
+    mode: overrides.mode ?? 'rooftop',
+    dimension: overrides.dimension ?? 'brooklyn_sunset',
+    hasGap: overrides.hasGap ?? false,
+    gapStartOffset: overrides.gapStartOffset,
+    gapLength: overrides.gapLength,
+    laneWidth: 2.6,
+    roadWidth: 8.4,
+    elevation: overrides.elevation ?? 0,
+    deckY: overrides.deckY ?? 0,
+    propsSeed: 1,
+    ...overrides,
+  };
+}
+
+function makeObstacle(overrides: Partial<ObstacleEntity> = {}): ObstacleEntity {
+  return {
+    id: overrides.id ?? 1,
+    kind: overrides.kind ?? 'barrier_low',
+    lane: overrides.lane ?? 0,
+    widthLanes: overrides.widthLanes ?? 1,
+    z: overrides.z ?? 10,
+    y: overrides.y ?? 0,
+    width: overrides.width ?? 1.8,
+    height: overrides.height ?? 1.4,
+    depth: overrides.depth ?? 1.0,
+    hit: overrides.hit ?? false,
+    destroyed: overrides.destroyed ?? false,
+    destructible: overrides.destructible ?? true,
+    requiresSlide: overrides.requiresSlide ?? false,
+    requiresJump: overrides.requiresJump ?? false,
+    requiresAttack: overrides.requiresAttack ?? false,
+    hp: overrides.hp ?? 1,
+    maxHp: overrides.maxHp ?? 1,
+    ...overrides,
+  };
+}
+
+function stepInput(overrides: Partial<PhysicsStepInput> = {}): PhysicsStepInput {
+  return {
+    targetSpeed: 24,
+    holdActive: false,
+    segments: [makeSegment()],
+    obstacles: [],
+    pickups: [],
+    ...overrides,
+  };
+}
+
+describe('PhysicsController', () => {
+  it('completes 3-lane switches in LANE_SWITCH_DURATION (0.13s) and clamps edges', () => {
+    const phys = new PhysicsController();
+    const events = phys.step(stepInput({ right: true }));
+    expect(events.some((e) => e.type === 'dodge_right')).toBe(true);
+    expect(phys.getState().targetLane).toBe(1);
+    expect(phys.getState().isSwitchingLane).toBe(true);
+
+    // Advance just past 0.13s in fixed 60Hz steps.
+    const ticks = Math.ceil(LANE_SWITCH_DURATION / DT);
+    for (let i = 0; i < ticks; i++) {
+      phys.step(stepInput());
+    }
+    expect(phys.getState().x).toBeCloseTo(laneToX(1), 5);
+    expect(phys.getState().isSwitchingLane).toBe(false);
+
+    // Trying to dodge past +1 stays clamped.
+    const edgeEvents = phys.step(stepInput({ right: true }));
+    expect(edgeEvents).toHaveLength(0);
+    expect(phys.getState().lane).toBe(1);
+
+    // Switch twice left to reach lane -1.
+    phys.step(stepInput({ left: true }));
+    expect(phys.getState().targetLane).toBe(0);
+    phys.step(stepInput({ left: true }));
+    expect(phys.getState().targetLane).toBe(-1);
+  });
+
+  it('supports jump, ramp flip launch, and fast-fall slam landing into a low slide', () => {
+    const phys = new PhysicsController();
+    const jumpEvents = phys.step(stepInput({ jump: true, holdActive: true }));
+    expect(jumpEvents.some((e) => e.type === 'jump')).toBe(true);
+    expect(phys.getState().isAirborne).toBe(true);
+    expect(phys.getState().vy).toBeGreaterThan(15);
+
+    // Advance several ticks airborne, then fast-fall slam.
+    for (let i = 0; i < 10; i++) {
+      phys.step(stepInput({ holdActive: true }));
+    }
+    const slamEvents = phys.step(stepInput({ slide: true }));
+    expect(slamEvents.some((e) => e.type === 'fast_fall')).toBe(true);
+    expect(phys.getState().isFastFalling).toBe(true);
+
+    // Step until touchdown -> lands into automatic slide tuck.
+    for (let i = 0; i < 40 && phys.getState().isAirborne; i++) {
+      phys.step(stepInput());
+    }
+    expect(phys.getState().isAirborne).toBe(false);
+    expect(phys.getState().isSliding).toBe(true);
+    expect(phys.getState().height).toBeCloseTo(SLIDE_HEIGHT, 5);
+
+    // Ramp crest launch produces a flip event.
+    const rampPhys = new PhysicsController();
+    const rampSeg = makeSegment({
+      id: 1,
+      startZ: 0,
+      length: 40,
+      endZ: 40,
+      elevation: 0,
+      deckY: 2.0,
+      hasGap: true,
+      gapStartOffset: 30,
+      gapLength: 10,
+    });
+    rampPhys.setPosition(29.8, 0, 1.49);
+    const rampEvents: PhysicsEvent[] = [];
+    for (let i = 0; i < 4; i++) {
+      rampEvents.push(...rampPhys.step(stepInput({ segments: [rampSeg] })));
+    }
+    expect(rampEvents.some((e) => e.type === 'flip')).toBe(true);
+    expect(rampPhys.getState().isFlipping).toBe(true);
+  });
+
+  it('sets slide height to 0.78m and cancels on jump or lane switch (unless under beam)', () => {
+    const phys = new PhysicsController();
+    const slideEvents = phys.step(stepInput({ slide: true }));
+    expect(slideEvents.some((e) => e.type === 'slide')).toBe(true);
+    expect(phys.getState().height).toBe(SLIDE_HEIGHT);
+    expect(SLIDE_HEIGHT).toBe(0.78);
+
+    // Jump immediately cancels slide and restores standing height.
+    phys.step(stepInput({ jump: true }));
+    expect(phys.getState().isSliding).toBe(false);
+    expect(phys.getState().height).toBe(PLAYER_HEIGHT);
+
+    // Grounded lane switch cancels slide when destination is open.
+    const phys2 = new PhysicsController();
+    phys2.step(stepInput({ slide: true }));
+    expect(phys2.getState().isSliding).toBe(true);
+    phys2.step(stepInput({ right: true }));
+    expect(phys2.getState().isSliding).toBe(false);
+    expect(phys2.getState().height).toBe(PLAYER_HEIGHT);
+
+    // Lane switch into an overhead slide beam preserves the low slide height!
+    const phys3 = new PhysicsController();
+    phys3.step(stepInput({ slide: true }));
+    const beam = makeObstacle({
+      kind: 'laser_beam',
+      lane: 1,
+      z: phys3.getState().distance + 0.1,
+      y: 1.15,
+      height: 1.4,
+      requiresSlide: true,
+      destructible: false,
+    });
+    phys3.step(stepInput({ right: true, obstacles: [beam] }));
+    expect(phys3.getState().isSliding).toBe(true);
+    expect(phys3.getState().height).toBe(SLIDE_HEIGHT);
+  });
+
+  it('grants coyote jump across a rooftop gap and KOs on fall below deck', () => {
+    const gapSeg = makeSegment({
+      hasGap: true,
+      gapStartOffset: 10,
+      gapLength: 18,
+    });
+
+    // Walk just off the gap edge -> airborne with coyoteTimer = 0.1s.
+    const coyotePhys = new PhysicsController();
+    coyotePhys.setPosition(9.8, 0, 0);
+    coyotePhys.step(stepInput({ segments: [gapSeg] }));
+    expect(coyotePhys.getState().isAirborne).toBe(true);
+    expect(coyotePhys.getState().coyoteTimer).toBeCloseTo(COYOTE_TIME, 4);
+
+    // Jumping during coyote window succeeds!
+    const jumpEvts = coyotePhys.step(stepInput({ jump: true, segments: [gapSeg] }));
+    expect(jumpEvts.some((e) => e.type === 'jump')).toBe(true);
+    expect(coyotePhys.getState().vy).toBeGreaterThan(15);
+
+    // Not jumping -> falls to KO.
+    const fallPhys = new PhysicsController();
+    fallPhys.setPosition(9.8, 0, 0);
+    let koEvent: PhysicsEvent | undefined;
+    for (let i = 0; i < 60 && !fallPhys.getState().isKo; i++) {
+      const evts = fallPhys.step(stepInput({ segments: [gapSeg], targetSpeed: 10 }));
+      koEvent = evts.find((e) => e.type === 'ko') ?? koEvent;
+    }
+    expect(fallPhys.getState().isKo).toBe(true);
+    expect(koEvent?.reason).toBe('fall');
+  });
+
+  it('mantles ledges within 0.45m forgiveness onto the rooftop', () => {
+    const seg = makeSegment({
+      hasGap: true,
+      gapStartOffset: 10,
+      gapLength: 10, // gap ends at z=20
+      deckY: 0,
+    });
+
+    // Player arrives at z=20.4 slightly below deck (-0.35m >= -0.45m) -> mantles up!
+    const phys = new PhysicsController();
+    phys.setPosition(19.8, 0, -LEDGE_MANTLE_FORGIVENESS + 0.1);
+    // Simulate airborne state over gap edge without resetting lastGroundY
+    const internal = phys as unknown as { state: { isAirborne: boolean; vy: number } };
+    internal.state.isAirborne = true;
+    internal.state.vy = -4;
+
+    phys.step(stepInput({ segments: [seg], targetSpeed: 24 }));
+    expect(phys.getState().y).toBe(0);
+    expect(phys.getState().vy).toBe(0);
+    expect(phys.getState().isAirborne).toBe(false);
+    expect(phys.getState().isKo).toBe(false);
+  });
+
+  it('enforces the 2-hit stumble rule (side clip -> stumble -> expiry vs 2nd hit KO) and frontal crash KO', () => {
+    // 1) Side clip stumbles, then recovers after STUMBLE_WINDOW_SEC expiry.
+    const phys = new PhysicsController();
+    phys.setPosition(10, 0, 0);
+    // Start lane switch to right so clip is shallow side-clip.
+    const obs1 = makeObstacle({
+      id: 1,
+      kind: 'block_full',
+      lane: 0,
+      z: 10.4,
+      width: 0.9,
+      destructible: false,
+    });
+    const evts1 = phys.step(stepInput({ right: true, obstacles: [obs1] }));
+    expect(evts1.some((e) => e.type === 'stumble')).toBe(true);
+    expect(phys.getState().isKo).toBe(false);
+    expect(phys.getState().stumbleTimer).toBeCloseTo(STUMBLE_WINDOW_SEC, 2);
+
+    // Wait out stumble window completely (> 3.5s) -> next side clip stumbles instead of KO.
+    const waitTicks = Math.ceil((STUMBLE_WINDOW_SEC + 0.2) / DT);
+    for (let i = 0; i < waitTicks; i++) {
+      phys.step(stepInput());
+    }
+    expect(phys.getState().stumbleTimer).toBe(0);
+    const d2 = phys.getState().distance;
+    const obs2 = makeObstacle({
+      id: 2,
+      kind: 'block_full',
+      lane: phys.getState().lane,
+      z: d2 + 0.4,
+      width: 0.9,
+      destructible: false,
+    });
+    const evts2 = phys.step(stepInput({ left: true, obstacles: [obs2] }));
+    expect(evts2.some((e) => e.type === 'stumble')).toBe(true);
+    expect(phys.getState().isKo).toBe(false);
+
+    // 2) Second side clip inside stumble window (after STUMBLE_INVULN_DURATION) -> KO!
+    const invulnTicks = Math.ceil((STUMBLE_INVULN_DURATION + 0.15) / DT);
+    for (let i = 0; i < invulnTicks; i++) {
+      phys.step(stepInput());
+    }
+    expect(phys.getState().stumbleTimer).toBeGreaterThan(0);
+    expect(phys.getState().internalInvulnTimer).toBe(0);
+    const d3 = phys.getState().distance;
+    const obs3 = makeObstacle({
+      id: 3,
+      kind: 'block_full',
+      lane: phys.getState().lane,
+      z: d3 + 0.4,
+      width: 0.9,
+      destructible: false,
+    });
+    const evts3 = phys.step(stepInput({ right: true, obstacles: [obs3] }));
+    const koEvt = evts3.find((e) => e.type === 'ko');
+    expect(koEvt?.reason).toBe('stumble_ko');
+    expect(phys.getState().isKo).toBe(true);
+
+    // 3) Full frontal crash -> immediate KO even with clean stumble state.
+    const crashPhys = new PhysicsController();
+    crashPhys.setPosition(10, 0, 0);
+    const wall = makeObstacle({
+      id: 99,
+      kind: 'block_full',
+      lane: 0,
+      z: 10.4,
+      width: 2.15,
+      destructible: false,
+    });
+    const crashEvts = crashPhys.step(stepInput({ obstacles: [wall] }));
+    expect(crashEvts.some((e) => e.type === 'ko')).toBe(true);
+    expect(crashPhys.getState().isKo).toBe(true);
+    expect(crashPhys.getState().koReason).toBe('block_full');
+  });
+
+  it('absorbs frontal crashes with Blue Shield and grants 1.6s break invulnerability', () => {
+    const phys = new PhysicsController();
+    phys.setPosition(10, 0, 0);
+    const wall = makeObstacle({
+      id: 5,
+      kind: 'block_full',
+      lane: 0,
+      z: 10.4,
+      width: 2.15,
+      destructible: false,
+    });
+    const evts = phys.step(stepInput({ shieldActive: true, obstacles: [wall] }));
+    expect(evts.some((e) => e.type === 'shield_break')).toBe(true);
+    expect(wall.destroyed).toBe(true);
+    expect(phys.getState().isKo).toBe(false);
+    expect(phys.getState().internalInvulnTimer).toBeCloseTo(SHIELD_BREAK_INVULN, 4);
+  });
+
+  it('smashes turret_blue and barricades with Spiked Gauntlets', () => {
+    const phys = new PhysicsController();
+    phys.setPosition(10, 0, 0);
+    const turret = makeObstacle({
+      id: 10,
+      kind: 'turret_blue',
+      lane: 0,
+      z: 10.4,
+      width: 2.0,
+      height: 1.95,
+      destructible: true,
+    });
+    const barricade = makeObstacle({
+      id: 11,
+      kind: 'barrier_low',
+      lane: 0,
+      z: 10.8,
+      width: 2.05,
+      height: 1.15,
+      destructible: true,
+    });
+
+    const evts = phys.step(stepInput({ gauntletsActive: true, obstacles: [turret, barricade] }));
+    const smashes = evts.filter((e) => e.type === 'smash');
+    expect(smashes).toHaveLength(2);
+    expect(smashes.find((e) => e.obstacleKind === 'turret_blue')?.scoreDelta).toBe(SMASH_TURRET_SCORE);
+    expect(smashes.find((e) => e.obstacleKind === 'turret_blue')?.comboDelta).toBe(2);
+    expect(smashes.find((e) => e.obstacleKind === 'barrier_low')?.scoreDelta).toBe(SMASH_BASE_SCORE);
+    expect(turret.destroyed).toBe(true);
+    expect(barricade.destroyed).toBe(true);
+    expect(phys.getState().isKo).toBe(false);
+  });
+
+  it('awards 0.85m near-miss bonus exactly once when passing close to an obstacle', () => {
+    const phys = new PhysicsController();
+    phys.setPosition(10, 0, 0);
+    // Player is at x=0 (halfW=0.44). Place obstacle in lane 1 (x=2.6) wide enough so gap is 0.56m <= 0.85m.
+    const halfW = 2.6 - (PLAYER_HALF_WIDTH + 0.56);
+    expect(0.56).toBeLessThanOrEqual(NEAR_MISS_MARGIN);
+    const sideObs = makeObstacle({
+      id: 21,
+      kind: 'block_full',
+      lane: 1,
+      z: 10.35,
+      width: halfW * 2,
+      height: 2.2,
+      destructible: false,
+    });
+
+    const evts = phys.step(stepInput({ obstacles: [sideObs], targetSpeed: 24 }));
+    const nm = evts.filter((e) => e.type === 'near_miss');
+    expect(nm).toHaveLength(1);
+    expect(nm[0].scoreDelta).toBe(NEAR_MISS_BASE_SCORE);
+    expect(nm[0].comboDelta).toBe(1);
+
+    // Next tick must not re-fire near_miss for the same obstacle.
+    const evts2 = phys.step(stepInput({ obstacles: [sideObs], targetSpeed: 24 }));
+    expect(evts2.some((e) => e.type === 'near_miss')).toBe(false);
+  });
+
+  it('handles Web-Swing pendulum hold and peak release boost bonus', () => {
+    const phys = new PhysicsController();
+    phys.setMode('web_swing');
+    const swingSeg = makeSegment({ mode: 'web_swing' });
+
+    const attachEvts = phys.step(stepInput({ segments: [swingSeg], holdActive: true }));
+    expect(attachEvts.some((e) => e.type === 'swing_attach')).toBe(true);
+    expect(phys.getState().isSwinging).toBe(true);
+
+    // Hold until pendulum climbs past sin(phase) > 0.35 (near peak).
+    for (let i = 0; i < 40 && Math.sin(phys.getState().swingPhase) <= 0.45; i++) {
+      phys.step(stepInput({ segments: [swingSeg], holdActive: true }));
+    }
+    expect(Math.sin(phys.getState().swingPhase)).toBeGreaterThan(0.35);
+
+    const relEvts = phys.step(stepInput({ segments: [swingSeg], holdActive: false }));
+    const rel = relEvts.find((e) => e.type === 'swing_release');
+    expect(rel?.peakBonus).toBe(true);
+    expect(phys.getState().swingBoostTimer).toBeCloseTo(SWING_PEAK_BOOST_DURATION, 4);
+    expect(phys.getState().isFlipping).toBe(true);
+  });
+
+  it('vaults cleanly when transitioning from wall_crawl back to rooftop', () => {
+    const wallSeg = makeSegment({ id: 1, startZ: 0, length: 20, endZ: 20, mode: 'wall_crawl', deckY: 0 });
+    const roofSeg = makeSegment({ id: 2, startZ: 20, length: 40, endZ: 60, mode: 'rooftop', deckY: 1.5 });
+
+    const phys = new PhysicsController();
+    phys.setPosition(19.7, 0, 0);
+    // Prime into wall_crawl on seg 1.
+    phys.step(stepInput({ segments: [wallSeg, roofSeg], targetSpeed: 10 }));
+    expect(phys.getState().runMode).toBe('wall_crawl');
+
+    // Cross into rooftop seg 2 -> emits wall_vault + mode_change and vaults upward!
+    let evts: PhysicsEvent[] = [];
+    for (let i = 0; i < 5 && phys.getState().runMode === 'wall_crawl'; i++) {
+      evts = phys.step(stepInput({ segments: [wallSeg, roofSeg], targetSpeed: 24 }));
+    }
+    expect(evts.some((e) => e.type === 'wall_vault')).toBe(true);
+    expect(evts.some((e) => e.type === 'mode_change' && e.mode === 'rooftop')).toBe(true);
+    expect(phys.getState().runMode).toBe('rooftop');
+    expect(phys.getState().isFlipping).toBe(true);
+    expect(phys.getState().vy).toBeGreaterThan(10);
+  });
+
+  it('triggers free_fall portal dimension switch exactly once per portal segment', () => {
+    const seg1 = makeSegment({ id: 1, startZ: 0, length: 20, endZ: 20, mode: 'rooftop', dimension: 'brooklyn_sunset' });
+    const seg2 = makeSegment({
+      id: 2,
+      startZ: 20,
+      length: 40,
+      endZ: 60,
+      mode: 'free_fall',
+      dimension: 'earth65_watercolor',
+      isPortalEntry: true,
+      portalTargetDimension: 'earth65_watercolor',
+    });
+
+    const phys = new PhysicsController('brooklyn_sunset');
+    phys.setPosition(19.8, 0, 0);
+    const evts: PhysicsEvent[] = [];
+    for (let i = 0; i < 5; i++) {
+      evts.push(...phys.step(stepInput({ segments: [seg1, seg2], targetSpeed: 24 })));
+    }
+    const dimChanges = evts.filter((e) => e.type === 'dimension_change');
+    expect(dimChanges).toHaveLength(1);
+    expect(dimChanges[0].dimension).toBe('earth65_watercolor');
+    expect(phys.getState().dimension).toBe('earth65_watercolor');
+    expect(phys.getState().runMode).toBe('free_fall');
+  });
+});
