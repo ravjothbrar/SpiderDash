@@ -151,6 +151,13 @@ SpiderDash builds with relative asset paths so it works under any repository nam
 
 To enable deployment on a fork or renamed repo, set **Settings → Pages → Source** to **GitHub Actions**.
 
+### Install as a Mobile App (PWA)
+
+SpiderDash includes a subpath-safe Web App Manifest (`public/manifest.webmanifest`), supersampled comic PNG icons (`public/icons/`), and an offline-capable service worker (`public/sw.js` that caches the app shell immediately and lazily caches 3D character GLBs on first load):
+
+- **Android (Chrome / Edge):** Tap the **Install App** button on the title screen or inside **Settings**, or choose **Install app** from the browser menu.
+- **iOS (Safari):** Open the page in Safari, tap **Share**, then choose **Add to Home Screen**.
+
 ---
 
 ## Credits & Disclaimer

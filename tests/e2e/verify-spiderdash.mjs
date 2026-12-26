@@ -52,6 +52,7 @@ const MIME_TYPES = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -577,6 +578,38 @@ async function main() {
     await mPage.waitForFunction(() => Boolean(window.__spiderdashDebug), null, { timeout: 20000 });
     await waitForHeroLoaded(mPage);
     await verifyRafAdvancing(mPage, 'mobile title');
+
+    // Verify PWA manifest, PNG icons, and Service Worker registration under /SpiderDash/ subpath.
+    const mobPwa = await mPage.evaluate(async () => {
+      const mRes = await fetch('./manifest.webmanifest');
+      const manifest = await mRes.json();
+      const iconChecks = [];
+      for (const icon of manifest.icons || []) {
+        const iRes = await fetch(icon.src);
+        iconChecks.push({ src: icon.src, status: iRes.status, type: iRes.headers.get('content-type') });
+      }
+      const appleRes = await fetch('./icons/apple-touch-icon.png');
+      iconChecks.push({ src: './icons/apple-touch-icon.png', status: appleRes.status, type: appleRes.headers.get('content-type') });
+      const swRes = await fetch('./sw.js');
+      const reg = await navigator.serviceWorker.ready;
+      return {
+        manifestStatus: mRes.status,
+        display: manifest.display,
+        startUrl: manifest.start_url,
+        scope: manifest.scope,
+        iconChecks,
+        swStatus: swRes.status,
+        swScope: reg.scope,
+        swActive: Boolean(reg.active),
+      };
+    });
+    assert(mobPwa.manifestStatus === 200 && mobPwa.display === 'standalone', `Invalid /SpiderDash/ manifest: ${JSON.stringify(mobPwa)}`);
+    assert(mobPwa.swStatus === 200 && mobPwa.swActive && mobPwa.swScope.endsWith('/SpiderDash/'), `Invalid /SpiderDash/ SW: ${JSON.stringify(mobPwa)}`);
+    for (const ic of mobPwa.iconChecks) {
+      assert(ic.status === 200 && String(ic.type).includes('image/png'), `Invalid /SpiderDash/ icon ${ic.src}: ${JSON.stringify(ic)}`);
+    }
+    log(`mobile /SpiderDash/ PWA verified: manifest=200, ${mobPwa.iconChecks.length} PNG icons=200, SW active scope=${mobPwa.swScope}`);
+
     await waitRafFrames(mPage, 2);
     await saveShot(mPage, '02_title_mobile.png');
 
@@ -662,6 +695,15 @@ async function main() {
     await altPage.waitForFunction(() => Boolean(window.__spiderdashDebug), null, { timeout: 20000 });
     await waitForHeroLoaded(altPage);
     await verifyRafAdvancing(altPage, 'alt /spiderman/ title');
+
+    const altPwa = await altPage.evaluate(async () => {
+      const mRes = await fetch('./manifest.webmanifest');
+      const swRes = await fetch('./sw.js');
+      const reg = await navigator.serviceWorker.ready;
+      return { manifestStatus: mRes.status, swStatus: swRes.status, swScope: reg.scope, swActive: Boolean(reg.active) };
+    });
+    assert(altPwa.manifestStatus === 200 && altPwa.swStatus === 200 && altPwa.swActive && altPwa.swScope.endsWith('/spiderman/'), `Invalid /spiderman/ PWA: ${JSON.stringify(altPwa)}`);
+    log(`alt /spiderman/ PWA verified: manifest=200, SW active scope=${altPwa.swScope}`);
 
     // Verify ALL 9 relative ./models/*.glb resolve HTTP 200 under /spiderman/ subpath!
     const modelStatuses = await altPage.evaluate(async (files) => {

@@ -48,11 +48,19 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #141224;
   color: var(--paper);
   font-family: var(--font-ui);
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .sd-app {

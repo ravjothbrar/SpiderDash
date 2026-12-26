@@ -1,5 +1,12 @@
+import { useEffect, useState } from 'react';
 import { getCharacterDef } from '../data/characters';
 import { getSquadMultiplier, isCharacterUnlocked } from '../data/storage';
+import {
+  getPwaState,
+  promptPwaInstall,
+  subscribePwa,
+  type PwaState,
+} from '../pwa/registerPwa';
 import { CHARACTER_IDS, type CharacterId, type SaveData } from '../types/game';
 import {
   CharacterEmblem,
@@ -31,6 +38,21 @@ export function TitleScreen({
   onToggleMute,
   onCyclePreview,
 }: TitleScreenProps) {
+  const [pwa, setPwa] = useState<PwaState>(() => getPwaState());
+  const [showIosGuide, setShowIosGuide] = useState(false);
+
+  useEffect(() => subscribePwa(setPwa), []);
+
+  const showInstallBtn = !pwa.isInstalled && (pwa.canPromptInstall || pwa.isIosManualInstall);
+
+  const handleInstallClick = () => {
+    if (pwa.canPromptInstall) {
+      void promptPwaInstall();
+    } else if (pwa.isIosManualInstall) {
+      setShowIosGuide((prev) => !prev);
+    }
+  };
+
   const lead = getCharacterDef(activePreviewId);
   const squadMult = getSquadMultiplier(save);
   const bestOverall = Math.max(
@@ -139,6 +161,35 @@ export function TitleScreen({
           >
             <span>SETTINGS</span>
           </button>
+          {showInstallBtn && (
+            <button
+              type="button"
+              className="comic-btn comic-btn-green"
+              style={{ gridColumn: 'span 2', padding: '8px 16px', fontSize: '0.94rem' }}
+              onClick={handleInstallClick}
+            >
+              <span>INSTALL APP</span>
+            </button>
+          )}
+          {showIosGuide && pwa.isIosManualInstall && (
+            <div
+              role="note"
+              aria-label="iOS Install Instructions"
+              style={{
+                gridColumn: 'span 2',
+                background: '#fffdf8',
+                color: '#111',
+                border: '2.5px solid #111',
+                boxShadow: '3px 3px 0 #111',
+                padding: '8px 12px',
+                fontSize: '0.78rem',
+                fontWeight: 800,
+                textAlign: 'center',
+              }}
+            >
+              Tap <strong>Share</strong> in Safari, then choose <strong>Add to Home Screen</strong>.
+            </div>
+          )}
         </div>
       </div>
     </div>

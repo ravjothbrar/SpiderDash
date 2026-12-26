@@ -1,5 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { resetSave, unlockAllSandbox, updateSettings } from '../data/storage';
+import {
+  getPwaState,
+  promptPwaInstall,
+  subscribePwa,
+  type PwaState,
+} from '../pwa/registerPwa';
 import type { GameSettings, GraphicsQuality, SaveData } from '../types/game';
 import { VolumeIcon } from './ComicIcons';
 
@@ -17,7 +23,10 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pwa, setPwa] = useState<PwaState>(() => getPwaState());
   const s = save.settings;
+
+  useEffect(() => subscribePwa(setPwa), []);
 
   const patchSettings = (partial: Partial<GameSettings>) => {
     const nextSave = updateSettings(save, partial);
@@ -224,6 +233,39 @@ export function SettingsModal({
             className="sd-slider"
             onChange={(e) => patchSettings({ touchSensitivity: Number(e.target.value) })}
           />
+        </div>
+
+        {/* Mobile PWA Install Row */}
+        <div className="sd-setting-row">
+          <div style={{ lineHeight: 1.15 }}>
+            <div className="comic-font" style={{ fontSize: '0.95rem' }}>
+              INSTALL AS MOBILE APP (PWA)
+            </div>
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#555' }}>
+              {pwa.isInstalled
+                ? 'Running in standalone app mode with offline cache ready.'
+                : pwa.canPromptInstall
+                  ? 'Add SpiderDash to your home screen for full-screen play.'
+                  : 'Android: Chrome menu → Install app • iOS Safari: Share → Add to Home Screen'}
+            </div>
+          </div>
+          {pwa.isInstalled ? (
+            <span
+              className="comic-pill"
+              style={{ background: '#52e838', color: '#111', flexShrink: 0 }}
+            >
+              INSTALLED
+            </span>
+          ) : pwa.canPromptInstall ? (
+            <button
+              type="button"
+              className="comic-btn comic-btn-green"
+              style={{ padding: '6px 12px', fontSize: '0.84rem', flexShrink: 0 }}
+              onClick={() => void promptPwaInstall()}
+            >
+              <span>INSTALL APP</span>
+            </button>
+          ) : null}
         </div>
 
         {/* Two-Step Reset Save Confirmation */}
