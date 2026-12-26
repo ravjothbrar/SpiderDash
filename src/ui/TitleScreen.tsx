@@ -24,6 +24,7 @@ interface TitleScreenProps {
   onStartUnlimited: () => void;
   onOpenHangar: () => void;
   onOpenSettings: () => void;
+  onStartTutorial?: () => void;
   onToggleMute: () => void;
   onCyclePreview: () => void;
 }
@@ -35,8 +36,9 @@ export function TitleScreen({
   onStartUnlimited,
   onOpenHangar,
   onOpenSettings,
+  onStartTutorial,
   onToggleMute,
-  onCyclePreview,
+  onCyclePreview: _onCyclePreview,
 }: TitleScreenProps) {
   const [pwa, setPwa] = useState<PwaState>(() => getPwaState());
   const [showIosGuide, setShowIosGuide] = useState(false);
@@ -53,8 +55,9 @@ export function TitleScreen({
     }
   };
 
-  const lead = getCharacterDef(activePreviewId);
-  const squadMult = getSquadMultiplier(save);
+  const activeId = save.activeSquad[0] ?? activePreviewId;
+  const activeChar = getCharacterDef(activeId);
+  const charMult = getSquadMultiplier(save);
   const bestOverall = Math.max(
     save.bestEndlessScore,
     ...Object.values(save.bestScores),
@@ -92,14 +95,14 @@ export function TitleScreen({
           <button
             type="button"
             className="sd-hero-chip"
-            onClick={onCyclePreview}
-            title="Cycle 3D Title Showcase Character"
+            onClick={onOpenHangar}
+            title="Open Characters Screen"
           >
-            <CharacterEmblem id={lead.id} size={34} />
+            <CharacterEmblem id={activeChar.id} size={34} />
             <div style={{ textAlign: 'left', lineHeight: 1.05 }}>
-              <div className="comic-font" style={{ fontSize: '0.92rem' }}>{lead.shortName}</div>
+              <div className="comic-font" style={{ fontSize: '0.92rem' }}>{activeChar.name}</div>
               <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#555' }}>
-                SQUAD ×{squadMult.toFixed(1)} • TAP TO SWAP
+                ×{charMult.toFixed(2)} • CHANGE
               </div>
             </div>
           </button>
@@ -126,7 +129,7 @@ export function TitleScreen({
             </h1>
           </div>
           <div className="sd-logo-sub">
-            <span>{unlockedCount}/9 PLAYABLE • SWING • SMASH • COUNTER</span>
+            <span>{unlockedCount}/{CHARACTER_IDS.length} PLAYABLE • SWING • SMASH • COUNTER</span>
           </div>
         </div>
 
@@ -151,12 +154,20 @@ export function TitleScreen({
             className="comic-btn comic-btn-blue"
             onClick={onOpenHangar}
           >
-            <span>ROSTER &amp; HANGAR</span>
+            <span>CHARACTERS</span>
+          </button>
+          <button
+            type="button"
+            className="comic-btn comic-btn-purple"
+            style={{ padding: '10px 14px', fontSize: '0.96rem' }}
+            onClick={() => onStartTutorial?.()}
+          >
+            <span>HOW TO PLAY</span>
           </button>
           <button
             type="button"
             className="comic-btn comic-btn-dark"
-            style={{ gridColumn: 'span 2', padding: '9px 18px', fontSize: '1rem' }}
+            style={{ padding: '10px 14px', fontSize: '0.96rem' }}
             onClick={onOpenSettings}
           >
             <span>SETTINGS</span>

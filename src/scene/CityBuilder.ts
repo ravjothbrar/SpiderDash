@@ -21,6 +21,14 @@ interface RooftopTextures {
   blastDoor: THREE.CanvasTexture;
   blastHeader: THREE.CanvasTexture;
   curbHazard: THREE.CanvasTexture;
+  glassRunway: THREE.CanvasTexture;
+  catwalkDeck: THREE.CanvasTexture;
+  mutagenPool: THREE.CanvasTexture;
+  orangeTank: THREE.CanvasTexture;
+  yellowRamp: THREE.CanvasTexture;
+  redWhiteStripe: THREE.CanvasTexture;
+  corrugatedMetal: THREE.CanvasTexture;
+  subwayCar: THREE.CanvasTexture;
 }
 
 interface PooledBuilding {
@@ -45,6 +53,14 @@ interface PooledCar {
   speed: number;
   offsetZ: number;
   isFlying: boolean;
+}
+
+interface SubwayTrain {
+  mesh: THREE.Group;
+  trackX: number;
+  dir: -1 | 1;
+  speed: number;
+  offsetZ: number;
 }
 
 interface BlastDoorRefs {
@@ -77,7 +93,7 @@ interface SegmentMeshEntry {
   lastUsedFrame: number;
   propsSeed: number;
   mode: TrackSegment['mode'];
-  environmentStyle: 'rooftop' | 'indoor_tunnel';
+  environmentStyle: NonNullable<TrackSegment['environmentStyle']>;
   rooftopPropsGroup: THREE.Group | null;
   tunnelGroup: THREE.Group | null;
   blastDoor: BlastDoorRefs | null;
@@ -91,6 +107,7 @@ const BUILDING_POOL_COUNT = 34;
 const CAR_COUNT = 34;
 const PORTAL_RING_COUNT = 12;
 const WEATHER_COUNT = 220;
+const SUBWAY_VIADUCT_DROP = 4.5;
 
 /** Elastic ease-out curve peaking around ~1.07 overshoot. */
 function backOutOvershoot(t: number): number {
@@ -117,6 +134,23 @@ function getTunnelVatColors(id: DimensionId): { liquid: string; emissive: string
       return { liquid: '#39ff6a', emissive: '#22d955', accent: '#ff9d1c' };
     case 'nueva_york_2099':
       return { liquid: '#ff2b4a', emissive: '#e01235', accent: '#00e5ff' };
+  }
+}
+
+/** Dimension-harmonized bubbling mutagen pool / holo chasm palette for narrow catwalks. */
+function getMutagenPoolColors(id: DimensionId): { color: string; emissive: string; grate: string } {
+  switch (id) {
+    case 'earth65_watercolor':
+      return { color: '#ff9ee8', emissive: '#ff3fa8', grate: '#48f0ff' };
+    case 'mumbattan_festival':
+      return { color: '#ffe878', emissive: '#ff9d1a', grate: '#00e5ff' };
+    case 'nueva_york_2099':
+      return { color: '#ff667e', emissive: '#e0163b', grate: '#00f0ff' };
+    case 'oscorp_reactor':
+    case 'brooklyn_sunset':
+    case 'midtown_skybridges':
+    case 'times_square_storm':
+      return { color: '#9aff8a', emissive: '#2ce040', grate: '#7bff2e' };
   }
 }
 
@@ -749,6 +783,252 @@ function createComicTextures(): RooftopTextures {
     chCtx.strokeRect(3, 3, 250, 122);
   }
 
+  // 11. Glowing electric-blue segmented glass runway panel texture (image_5.png).
+  const [grC, grCtx] = makeCanvas(256, 512);
+  if (grCtx) {
+    grCtx.fillStyle = '#0f2336';
+    grCtx.fillRect(0, 0, 256, 512);
+    const panelH = 128;
+    for (let y = 0; y < 512; y += panelH) {
+      const grad = grCtx.createLinearGradient(0, y, 256, y + panelH);
+      grad.addColorStop(0, '#0ea5ff');
+      grad.addColorStop(0.5, '#59e8ff');
+      grad.addColorStop(1, '#1089f0');
+      grCtx.fillStyle = grad;
+      grCtx.fillRect(16, y + 8, 224, panelH - 16);
+      // Inner glass glow rim.
+      grCtx.strokeStyle = '#c9fbff';
+      grCtx.lineWidth = 6;
+      grCtx.strokeRect(20, y + 12, 216, panelH - 24);
+      // Diagonal comic glass sheen slashes.
+      grCtx.fillStyle = 'rgba(255,255,255,0.42)';
+      grCtx.beginPath();
+      grCtx.moveTo(42, y + panelH - 14);
+      grCtx.lineTo(106, y + 14);
+      grCtx.lineTo(138, y + 14);
+      grCtx.lineTo(74, y + panelH - 14);
+      grCtx.closePath();
+      grCtx.fill();
+      // Crisp lit center chevron pointing forward.
+      grCtx.fillStyle = 'rgba(255,255,255,0.72)';
+      grCtx.beginPath();
+      grCtx.moveTo(128, y + 26);
+      grCtx.lineTo(188, y + 72);
+      grCtx.lineTo(188, y + 92);
+      grCtx.lineTo(128, y + 48);
+      grCtx.lineTo(68, y + 92);
+      grCtx.lineTo(68, y + 72);
+      grCtx.closePath();
+      grCtx.fill();
+      // Dark steel outer border & cross seam.
+      grCtx.strokeStyle = '#0c1320';
+      grCtx.lineWidth = 10;
+      grCtx.strokeRect(5, y + 4, 246, panelH - 8);
+    }
+  }
+
+  // 12. Dark industrial single-lane metallic catwalk deck (image_7.png).
+  const [cwC, cwCtx] = makeCanvas(256, 512);
+  if (cwCtx) {
+    cwCtx.fillStyle = '#364150';
+    cwCtx.fillRect(0, 0, 256, 512);
+    // Raised steel tread ribs.
+    for (let y = 0; y < 512; y += 32) {
+      cwCtx.fillStyle = y % 64 === 0 ? '#425063' : '#2f3947';
+      cwCtx.fillRect(22, y + 3, 212, 26);
+      cwCtx.fillStyle = 'rgba(220,240,255,0.16)';
+      cwCtx.fillRect(24, y + 5, 208, 4);
+    }
+    // Bold bright lane rail edge stripes.
+    cwCtx.fillStyle = '#7ce2ff';
+    cwCtx.fillRect(10, 0, 8, 512);
+    cwCtx.fillRect(238, 0, 8, 512);
+    // Crisp lit center directional chevrons.
+    for (let y = 24; y < 512; y += 128) {
+      cwCtx.fillStyle = 'rgba(205, 248, 255, 0.72)';
+      cwCtx.beginPath();
+      cwCtx.moveTo(128, y);
+      cwCtx.lineTo(186, y + 46);
+      cwCtx.lineTo(186, y + 66);
+      cwCtx.lineTo(128, y + 22);
+      cwCtx.lineTo(70, y + 66);
+      cwCtx.lineTo(70, y + 46);
+      cwCtx.closePath();
+      cwCtx.fill();
+    }
+    cwCtx.strokeStyle = '#111621';
+    cwCtx.lineWidth = 8;
+    cwCtx.strokeRect(4, 0, 248, 512);
+  }
+
+  // 13. Bubbling neon-green mutagen acid pool surface (image_7.png).
+  const [mpC, mpCtx] = makeCanvas(512, 512);
+  if (mpCtx) {
+    mpCtx.fillStyle = '#1d7a22';
+    mpCtx.fillRect(0, 0, 512, 512);
+    // Swirling luminous eddies.
+    for (let i = 0; i < 24; i++) {
+      const cx = (i * 113) % 512;
+      const cy = (i * 197) % 512;
+      const r = 46 + (i % 5) * 18;
+      const g = mpCtx.createRadialGradient(cx, cy, 4, cx, cy, r);
+      g.addColorStop(0, '#c8ff6b');
+      g.addColorStop(0.55, '#59f24a');
+      g.addColorStop(1, 'rgba(32, 138, 38, 0)');
+      mpCtx.fillStyle = g;
+      mpCtx.beginPath();
+      mpCtx.arc(cx, cy, r, 0, Math.PI * 2);
+      mpCtx.fill();
+    }
+    // Crisp cartoon acid bubbles.
+    for (let i = 0; i < 38; i++) {
+      const bx = (i * 89 + 21) % 512;
+      const by = (i * 149 + 37) % 512;
+      const br = 6 + (i % 4) * 5;
+      mpCtx.strokeStyle = '#e5ffb0';
+      mpCtx.lineWidth = 3;
+      mpCtx.beginPath();
+      mpCtx.arc(bx, by, br, 0, Math.PI * 2);
+      mpCtx.stroke();
+      mpCtx.fillStyle = '#ffffff';
+      mpCtx.beginPath();
+      mpCtx.arc(bx - br * 0.3, by - br * 0.3, Math.max(2, br * 0.25), 0, Math.PI * 2);
+      mpCtx.fill();
+    }
+  }
+
+  // 14. Orange industrial fuel silo tank with hazard diamond decals (image_6.png).
+  const [otC, otCtx] = makeCanvas(512, 256);
+  if (otCtx) {
+    const grad = otCtx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#ff8d47');
+    grad.addColorStop(0.35, '#e85a1c');
+    grad.addColorStop(0.85, '#b83c12');
+    grad.addColorStop(1, '#7a250b');
+    otCtx.fillStyle = grad;
+    otCtx.fillRect(0, 0, 512, 256);
+    // Riveted tank ring seams.
+    otCtx.strokeStyle = '#181014';
+    otCtx.lineWidth = 6;
+    for (let x = 0; x <= 512; x += 128) {
+      otCtx.beginPath();
+      otCtx.moveTo(x, 0);
+      otCtx.lineTo(x, 256);
+      otCtx.stroke();
+    }
+    // Bold black/yellow hazard diamond decals.
+    for (const dx of [128, 384]) {
+      otCtx.save();
+      otCtx.translate(dx, 128);
+      otCtx.rotate(Math.PI * 0.25);
+      otCtx.fillStyle = '#ffcf1c';
+      otCtx.fillRect(-34, -34, 68, 68);
+      otCtx.strokeStyle = '#141218';
+      otCtx.lineWidth = 9;
+      otCtx.strokeRect(-34, -34, 68, 68);
+      otCtx.fillStyle = '#141218';
+      otCtx.fillRect(-10, -10, 20, 20);
+      otCtx.restore();
+    }
+  }
+
+  // 15. Perforated safety-yellow metal climb ramp texture (image_6.png).
+  const [yrC, yrCtx] = makeCanvas(256, 512);
+  if (yrCtx) {
+    yrCtx.fillStyle = '#e5c828';
+    yrCtx.fillRect(0, 0, 256, 512);
+    // Subtle dark chevron warning arrow overlay behind holes.
+    yrCtx.fillStyle = 'rgba(138, 42, 16, 0.72)';
+    for (let y = 36; y < 512; y += 170) {
+      yrCtx.beginPath();
+      yrCtx.moveTo(128, y);
+      yrCtx.lineTo(222, y + 76);
+      yrCtx.lineTo(222, y + 116);
+      yrCtx.lineTo(128, y + 42);
+      yrCtx.lineTo(34, y + 116);
+      yrCtx.lineTo(34, y + 76);
+      yrCtx.closePath();
+      yrCtx.fill();
+    }
+    // Repeating dark oval perforation grid.
+    yrCtx.fillStyle = '#24221b';
+    for (let y = 18; y < 512; y += 32) {
+      for (let x = 22; x < 238; x += 28) {
+        yrCtx.fillRect(x, y, 16, 10);
+      }
+    }
+    // Bold steel outer frame + cross bar seam.
+    yrCtx.strokeStyle = '#18181f';
+    yrCtx.lineWidth = 10;
+    yrCtx.strokeRect(5, 5, 246, 502);
+    yrCtx.beginPath();
+    yrCtx.moveTo(0, 256);
+    yrCtx.lineTo(256, 256);
+    yrCtx.stroke();
+  }
+
+  // 16. Red/white diagonal caution stripe cladding (image_3.png, image_6.png).
+  const [rwC, rwCtx] = makeCanvas(256, 128);
+  if (rwCtx) {
+    rwCtx.fillStyle = '#f8fafc';
+    rwCtx.fillRect(0, 0, 256, 128);
+    rwCtx.fillStyle = '#d9212c';
+    for (let x = -96; x < 352; x += 52) {
+      rwCtx.beginPath();
+      rwCtx.moveTo(x, 0);
+      rwCtx.lineTo(x + 26, 0);
+      rwCtx.lineTo(x + 76, 128);
+      rwCtx.lineTo(x + 50, 128);
+      rwCtx.closePath();
+      rwCtx.fill();
+    }
+    rwCtx.strokeStyle = '#12121a';
+    rwCtx.lineWidth = 6;
+    rwCtx.strokeRect(3, 3, 250, 122);
+  }
+
+  // 17. Corrugated steel maintenance shed siding (image_6.png).
+  const [cmC, cmCtx] = makeCanvas(256, 256);
+  if (cmCtx) {
+    cmCtx.fillStyle = '#6f8498';
+    cmCtx.fillRect(0, 0, 256, 256);
+    for (let x = 0; x < 256; x += 16) {
+      cmCtx.fillStyle = x % 32 === 0 ? '#8ba2b8' : '#53677a';
+      cmCtx.fillRect(x, 0, 8, 256);
+      cmCtx.fillStyle = '#24303c';
+      cmCtx.fillRect(x + 8, 0, 2, 256);
+    }
+    cmCtx.strokeStyle = '#151c24';
+    cmCtx.lineWidth = 6;
+    cmCtx.strokeRect(3, 3, 250, 250);
+  }
+
+  // 18. Metallic silver ribbed NYC commuter subway car plating (image_4.png).
+  const [scC, scCtx] = makeCanvas(512, 256);
+  if (scCtx) {
+    scCtx.fillStyle = '#c8d2de';
+    scCtx.fillRect(0, 0, 512, 256);
+    // Horizontal stainless steel fluting ribs.
+    for (let y = 0; y < 256; y += 14) {
+      scCtx.fillStyle = y % 28 === 0 ? '#e1e8f0' : '#96a4b5';
+      scCtx.fillRect(0, y, 512, 6);
+    }
+    // Blue transit accent stripe.
+    scCtx.fillStyle = '#1d56a8';
+    scCtx.fillRect(0, 148, 512, 18);
+    // Glowing warm commuter car windows.
+    for (let x = 24; x < 488; x += 78) {
+      scCtx.fillStyle = '#ffe994';
+      scCtx.fillRect(x, 62, 56, 68);
+      scCtx.strokeStyle = '#19212e';
+      scCtx.lineWidth = 6;
+      scCtx.strokeRect(x, 62, 56, 68);
+    }
+    scCtx.strokeStyle = '#141922';
+    scCtx.lineWidth = 8;
+    scCtx.strokeRect(4, 4, 504, 248);
+  }
+
   return {
     deck: setupRepeatTex(deckC, 1, 1),
     parapet: setupRepeatTex(parC, 4, 1),
@@ -766,6 +1046,14 @@ function createComicTextures(): RooftopTextures {
     blastDoor: setupRepeatTex(bdC, 1, 1),
     blastHeader: setupRepeatTex(bhC, 1, 1),
     curbHazard: setupRepeatTex(chC, 6, 1),
+    glassRunway: setupRepeatTex(grC, 1, 2),
+    catwalkDeck: setupRepeatTex(cwC, 1, 2),
+    mutagenPool: setupRepeatTex(mpC, 2, 2),
+    orangeTank: setupRepeatTex(otC, 1, 1),
+    yellowRamp: setupRepeatTex(yrC, 1, 1),
+    redWhiteStripe: setupRepeatTex(rwC, 2, 1),
+    corrugatedMetal: setupRepeatTex(cmC, 2, 1),
+    subwayCar: setupRepeatTex(scC, 2, 1),
   };
 }
 
@@ -856,6 +1144,7 @@ export class CityBuilder {
   private readonly segmentGroup = new THREE.Group();
   private readonly skylineGroup = new THREE.Group();
   private readonly trafficGroup = new THREE.Group();
+  private readonly subwayGroup = new THREE.Group();
   private readonly portalGroup = new THREE.Group();
   private readonly canyonMesh: THREE.Mesh;
   private readonly cityGroundMesh: THREE.Mesh;
@@ -864,6 +1153,7 @@ export class CityBuilder {
   private readonly segmentPool = new Map<string, SegmentMeshEntry>();
   private readonly buildings: PooledBuilding[] = [];
   private readonly cars: PooledCar[] = [];
+  private readonly subwayTrains: SubwayTrain[] = [];
   private readonly portalRings: THREE.Mesh[] = [];
   private readonly facadeMats: THREE.MeshStandardMaterial[];
   private readonly billboardMats: THREE.MeshBasicMaterial[];
@@ -893,6 +1183,26 @@ export class CityBuilder {
   private readonly blastBeaconOpenMat: THREE.MeshBasicMaterial;
   private readonly portalArchOuterMat: THREE.MeshBasicMaterial;
   private readonly portalArchInnerMat: THREE.MeshBasicMaterial;
+  private readonly glassRunwayMat: THREE.MeshStandardMaterial;
+  private readonly catwalkMat: THREE.MeshStandardMaterial;
+  private readonly mutagenPoolMat: THREE.MeshStandardMaterial;
+  private readonly mutagenGrateMat: THREE.MeshBasicMaterial;
+  private readonly orangeTankMat: THREE.MeshStandardMaterial;
+  private readonly yellowRampMat: THREE.MeshStandardMaterial;
+  private readonly redWhiteStripeMat: THREE.MeshStandardMaterial;
+  private readonly corrugatedMat: THREE.MeshStandardMaterial;
+  private readonly oscorpRedPylonMat: THREE.MeshStandardMaterial;
+  private readonly subwayCarMat: THREE.MeshStandardMaterial;
+  private readonly subwayWindowMat: THREE.MeshBasicMaterial;
+  private readonly subwayHeadlightMat: THREE.MeshBasicMaterial;
+  private readonly subwayTrackMat: THREE.MeshStandardMaterial;
+  private readonly subwayTieMat: THREE.MeshStandardMaterial;
+  private readonly cautionGreenMat: THREE.MeshBasicMaterial;
+  private readonly glassEdgeMat: THREE.MeshBasicMaterial;
+  private hasActiveSubway = false;
+  private activeSubwayDeckY = 0;
+  private canyonExtraOffset = 0;
+  private targetCanyonExtraOffset = 0;
 
   // Weather particle system (rain streaks / petals / sparks / data streams / dust).
   private readonly weatherPoints: THREE.Points;
@@ -1042,6 +1352,85 @@ export class CityBuilder {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
+    const initMutagen = getMutagenPoolColors(initialDimension);
+    this.glassRunwayMat = new THREE.MeshStandardMaterial({
+      map: this.textures.glassRunway,
+      color: '#b8f4ff',
+      emissive: '#149eff',
+      emissiveMap: this.textures.glassRunway,
+      emissiveIntensity: 0.62,
+      roughness: 0.14,
+      metalness: 0.35,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this.catwalkMat = new THREE.MeshStandardMaterial({
+      map: this.textures.catwalkDeck,
+      color: '#dde8f2',
+      roughness: 0.42,
+      metalness: 0.62,
+    });
+    this.mutagenPoolMat = new THREE.MeshStandardMaterial({
+      map: this.textures.mutagenPool,
+      color: initMutagen.color,
+      emissive: initMutagen.emissive,
+      emissiveMap: this.textures.mutagenPool,
+      emissiveIntensity: 0.68,
+      roughness: 0.18,
+      metalness: 0.06,
+    });
+    this.mutagenGrateMat = new THREE.MeshBasicMaterial({
+      color: initMutagen.grate,
+    });
+    this.orangeTankMat = new THREE.MeshStandardMaterial({
+      map: this.textures.orangeTank,
+      color: '#ffffff',
+      roughness: 0.38,
+      metalness: 0.25,
+    });
+    this.yellowRampMat = new THREE.MeshStandardMaterial({
+      map: this.textures.yellowRamp,
+      color: '#ffffff',
+      roughness: 0.44,
+      metalness: 0.28,
+    });
+    this.redWhiteStripeMat = new THREE.MeshStandardMaterial({
+      map: this.textures.redWhiteStripe,
+      color: '#ffffff',
+      roughness: 0.48,
+      metalness: 0.15,
+    });
+    this.corrugatedMat = new THREE.MeshStandardMaterial({
+      map: this.textures.corrugatedMetal,
+      color: '#ffffff',
+      roughness: 0.5,
+      metalness: 0.55,
+    });
+    this.oscorpRedPylonMat = new THREE.MeshStandardMaterial({
+      color: '#c9212c',
+      roughness: 0.34,
+      metalness: 0.48,
+    });
+    this.subwayCarMat = new THREE.MeshStandardMaterial({
+      map: this.textures.subwayCar,
+      color: '#d8e2ec',
+      roughness: 0.26,
+      metalness: 0.72,
+    });
+    this.subwayWindowMat = new THREE.MeshBasicMaterial({ color: '#fff0a8' });
+    this.subwayHeadlightMat = new THREE.MeshBasicMaterial({ color: '#fffbe0' });
+    this.subwayTrackMat = new THREE.MeshStandardMaterial({
+      color: '#343c48',
+      roughness: 0.65,
+      metalness: 0.55,
+    });
+    this.subwayTieMat = new THREE.MeshStandardMaterial({
+      color: '#4e3726',
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+    this.cautionGreenMat = new THREE.MeshBasicMaterial({ color: '#5eff4a' });
+    this.glassEdgeMat = new THREE.MeshBasicMaterial({ color: '#4de8ff' });
 
     this.facadeMats = [
       new THREE.MeshStandardMaterial({ map: this.textures.brickFacade, roughness: 0.75, metalness: 0.06 }),
@@ -1077,18 +1466,23 @@ export class CityBuilder {
     this.cityGroundMesh.rotation.x = -Math.PI * 0.5;
     this.cityGroundMesh.position.set(0, CANYON_Y - 0.15, -90);
 
+    this.subwayGroup.name = 'SubwayTrainPool';
+    this.subwayGroup.visible = false;
+
     this.group.add(
       this.skyMesh,
       this.cityGroundMesh,
       this.canyonMesh,
       this.skylineGroup,
       this.trafficGroup,
+      this.subwayGroup,
       this.segmentGroup,
       this.portalGroup,
     );
 
     this.buildSkylinePool();
     this.buildTrafficPool();
+    this.buildSubwayTrainPool();
     this.buildPortalTunnelPool();
 
     // Weather points + rain line streaks.
@@ -1146,7 +1540,10 @@ export class CityBuilder {
       const width = 10 + rng() * 9;
       const depth = 11 + rng() * 11;
       const height = 38 + rng() * 48 + tier * 20;
-      const baseX = side * (16.5 + tier * 17 + rng() * 10);
+      // Guarantee skyscraper inner wall faces sit strictly >= 15.2 m from center
+      // (even with 0.28 m billboard overhang => >= 14.92 m > 14.5 m camera clearance!).
+      const innerWallDist = 15.2 + tier * 16 + rng() * 9;
+      const baseX = side * (innerWallDist + width * 0.5);
       const offsetZ = (Math.floor(i / 2) / (BUILDING_POOL_COUNT / 2)) * 260 - 20;
       const styleIndex = Math.floor(rng() * this.facadeMats.length);
 
@@ -1221,7 +1618,7 @@ export class CityBuilder {
         grp.scale.setScalar(1.0);
       }
       const laneX = isFlying
-        ? (i % 2 === 0 ? -12.5 - (i % 3) * 4 : 12.5 + (i % 3) * 4)
+        ? (i % 2 === 0 ? -16.2 - (i % 3) * 4 : 16.2 + (i % 3) * 4)
         : laneXs[i % laneXs.length];
       const dir: -1 | 1 = laneX < 0 ? 1 : -1;
       const offsetZ = (i / CAR_COUNT) * 230 - 15;
@@ -1235,6 +1632,70 @@ export class CityBuilder {
         speed: isFlying ? 32 + (i % 5) * 6 : 12 + (i % 4) * 4,
         offsetZ,
         isFlying,
+      });
+    }
+  }
+
+  private buildSubwayTrainPool(): void {
+    // Sleek ribbed metallic silver NYC commuter subway trains (image_4.png).
+    const carLen = 9.2;
+    const carW = 2.65;
+    const carH = 2.55;
+    const gap = 0.45;
+    const carGeo = new THREE.BoxGeometry(carW, carH, carLen);
+    const roofGeo = new THREE.BoxGeometry(carW * 0.92, 0.24, carLen + 0.05);
+    const acGeo = new THREE.BoxGeometry(1.45, 0.22, 1.85);
+    const windshieldGeo = new THREE.BoxGeometry(carW * 0.68, 0.85, 0.08);
+    const headlightGeo = new THREE.CircleGeometry(0.18, 10);
+
+    const trainSpecs: Array<{ trackX: number; dir: -1 | 1; speed: number; offsetZ: number; cars: number }> = [
+      { trackX: -2.35, dir: -1, speed: 34, offsetZ: 28, cars: 3 },
+      { trackX: -2.35, dir: -1, speed: 34, offsetZ: 108, cars: 2 },
+      { trackX: 2.35, dir: 1, speed: 24, offsetZ: 62, cars: 3 },
+      { trackX: 2.35, dir: 1, speed: 24, offsetZ: 138, cars: 2 },
+    ];
+
+    for (const spec of trainSpecs) {
+      const train = new THREE.Group();
+      for (let c = 0; c < spec.cars; c++) {
+        const cz = (c - (spec.cars - 1) * 0.5) * (carLen + gap);
+        const body = new THREE.Mesh(carGeo, this.subwayCarMat);
+        body.position.set(0, carH * 0.5, cz);
+        const ink = new THREE.Mesh(carGeo, this.inkMat);
+        ink.position.copy(body.position);
+        ink.scale.set(1.03, 1.03, 1.015);
+        const roof = new THREE.Mesh(roofGeo, this.darkSteelMat);
+        roof.position.set(0, carH + 0.08, cz);
+        const ac1 = new THREE.Mesh(acGeo, this.metalMat);
+        ac1.position.set(0, carH + 0.26, cz - 2.3);
+        const ac2 = new THREE.Mesh(acGeo, this.metalMat);
+        ac2.position.set(0, carH + 0.26, cz + 2.3);
+        train.add(body, ink, roof, ac1, ac2);
+
+        // Glowing cab windshield & twin headlights at both ends so trains read crisp coming or going.
+        if (c === 0 || c === spec.cars - 1) {
+          const endSign = c === 0 ? -1 : 1;
+          const endZ = cz + endSign * (carLen * 0.5 + 0.05);
+          const ws = new THREE.Mesh(windshieldGeo, this.subwayWindowMat);
+          ws.position.set(0, carH * 0.64, endZ);
+          const hlL = new THREE.Mesh(headlightGeo, this.subwayHeadlightMat);
+          hlL.position.set(-0.78, carH * 0.28, endZ + endSign * 0.01);
+          const hlR = new THREE.Mesh(headlightGeo, this.subwayHeadlightMat);
+          hlR.position.set(0.78, carH * 0.28, endZ + endSign * 0.01);
+          if (endSign < 0) {
+            hlL.rotation.y = Math.PI;
+            hlR.rotation.y = Math.PI;
+          }
+          train.add(ws, hlL, hlR);
+        }
+      }
+      this.subwayGroup.add(train);
+      this.subwayTrains.push({
+        mesh: train,
+        trackX: spec.trackX,
+        dir: spec.dir,
+        speed: spec.speed,
+        offsetZ: spec.offsetZ,
       });
     }
   }
@@ -1276,6 +1737,10 @@ export class CityBuilder {
     this.tunnelLiquidMat.color.set(vatColors.liquid);
     this.tunnelLiquidMat.emissive.set(vatColors.emissive);
     this.tunnelAccentMat.color.set(vatColors.accent);
+    const mutagenColors = getMutagenPoolColors(id);
+    this.mutagenPoolMat.color.set(mutagenColors.color);
+    this.mutagenPoolMat.emissive.set(mutagenColors.emissive);
+    this.mutagenGrateMat.color.set(mutagenColors.grate);
 
     // Swap rooftop facade texture to match dimension architecture.
     if (id === 'earth65_watercolor') {
@@ -1434,6 +1899,359 @@ export class CityBuilder {
       ant.position.set(0.4, 2.6, -0.3);
       g.add(ac, ink, ant);
     }
+    return g;
+  }
+
+  /** Iconic twin-fin dark-red Oscorp plasma pylon with glowing green vertical slit (image_3.png, image_5.png). */
+  private buildOscorpRedPylon(): THREE.Group {
+    const g = new THREE.Group();
+    const baseGeo = new THREE.CylinderGeometry(0.88, 1.08, 0.56, 8);
+    const base = new THREE.Mesh(baseGeo, this.darkSteelMat);
+    base.position.y = 0.28;
+    const baseInk = new THREE.Mesh(baseGeo, this.inkMat);
+    baseInk.position.copy(base.position);
+    baseInk.scale.setScalar(1.06);
+    g.add(base, baseInk);
+
+    const coreGeo = new THREE.BoxGeometry(0.82, 4.1, 0.72);
+    const core = new THREE.Mesh(coreGeo, this.darkSteelMat);
+    core.position.y = 2.55;
+    const coreInk = new THREE.Mesh(coreGeo, this.inkMat);
+    coreInk.position.copy(core.position);
+    coreInk.scale.set(1.08, 1.02, 1.08);
+    g.add(core, coreInk);
+
+    const slitGeo = new THREE.BoxGeometry(0.18, 2.2, 0.8);
+    const slit = new THREE.Mesh(slitGeo, this.cautionGreenMat);
+    slit.position.y = 2.15;
+    g.add(slit);
+
+    // Tall angled twin red mechanical armor fins flanking core.
+    const finGeo = new THREE.BoxGeometry(0.38, 4.45, 0.88);
+    for (const side of [-1, 1] as const) {
+      const fin = new THREE.Mesh(finGeo, this.oscorpRedPylonMat);
+      fin.position.set(side * 0.64, 2.75, 0);
+      fin.rotation.z = side * 0.09;
+      const finInk = new THREE.Mesh(finGeo, this.inkMat);
+      finInk.position.copy(fin.position);
+      finInk.rotation.copy(fin.rotation);
+      finInk.scale.set(1.09, 1.02, 1.08);
+      g.add(fin, finInk);
+    }
+    const capGeo = new THREE.BoxGeometry(1.18, 0.36, 0.86);
+    const cap = new THREE.Mesh(capGeo, this.oscorpRedPylonMat);
+    cap.position.y = 4.78;
+    const capInk = new THREE.Mesh(capGeo, this.inkMat);
+    capInk.position.copy(cap.position);
+    capInk.scale.setScalar(1.06);
+    g.add(cap, capInk);
+    return g;
+  }
+
+  /** Giant horizontal orange fuel silo on red/white striped frame + yellow perforated climb ramp (image_6.png). */
+  private buildOrangeFuelTankRamp(): THREE.Group {
+    const g = new THREE.Group();
+    const pedW = 2.6;
+    const pedL = 10.6;
+    const pedH = 1.95;
+
+    // Corrugated dark steel lower chassis with bold red/white caution stripe plinth skirt.
+    const boxGeo = new THREE.BoxGeometry(pedW, pedH, pedL);
+    const box = new THREE.Mesh(boxGeo, this.darkSteelMat);
+    box.position.y = pedH * 0.5;
+    const boxInk = new THREE.Mesh(boxGeo, this.inkMat);
+    boxInk.position.copy(box.position);
+    boxInk.scale.set(1.04, 1.04, 1.02);
+    g.add(box, boxInk);
+
+    const stripeGeo = new THREE.BoxGeometry(pedW + 0.14, 0.44, pedL + 0.14);
+    const stripe = new THREE.Mesh(stripeGeo, this.redWhiteStripeMat);
+    stripe.position.y = 0.24;
+    g.add(stripe);
+
+    // Angled dark steel A-frame trestle legs bracing silo flanks.
+    const legGeo = new THREE.CylinderGeometry(0.14, 0.18, 3.8, 6);
+    for (const lz of [-3.6, 0, 3.6]) {
+      for (const side of [-1, 1] as const) {
+        const leg = new THREE.Mesh(legGeo, this.darkSteelMat);
+        leg.position.set(side * 1.48, 1.75, lz);
+        leg.rotation.z = side * 0.24;
+        g.add(leg);
+      }
+    }
+
+    // Giant horizontal burnt-orange industrial fuel silo tank with hazard diamonds.
+    const tankGeo = new THREE.CylinderGeometry(1.32, 1.32, 9.8, 16);
+    const tank = new THREE.Mesh(tankGeo, this.orangeTankMat);
+    tank.rotation.x = Math.PI * 0.5;
+    tank.position.y = 3.2;
+    const tankInk = new THREE.Mesh(tankGeo, this.inkMat);
+    tankInk.position.copy(tank.position);
+    tankInk.rotation.copy(tank.rotation);
+    tankInk.scale.set(1.04, 1.015, 1.04);
+    g.add(tank, tankInk);
+
+    const capGeo = new THREE.SphereGeometry(1.31, 14, 10);
+    for (const ez of [-4.9, 4.9]) {
+      const cap = new THREE.Mesh(capGeo, this.orangeTankMat);
+      cap.position.set(0, 3.2, ez);
+      cap.scale.set(1, 1, 0.55);
+      const capInk = new THREE.Mesh(capGeo, this.inkMat);
+      capInk.position.copy(cap.position);
+      capInk.scale.set(1.04, 1.04, 0.58);
+      g.add(cap, capInk);
+    }
+
+    // Yellow perforated metal climb ramp sloping cleanly up the approach face!
+    const rampGeo = new THREE.BoxGeometry(2.1, 0.26, 6.2);
+    const ramp = new THREE.Mesh(rampGeo, this.yellowRampMat);
+    ramp.position.set(0, 1.85, 7.6);
+    ramp.rotation.x = 0.58;
+    const rampInk = new THREE.Mesh(rampGeo, this.inkMat);
+    rampInk.position.copy(ramp.position);
+    rampInk.rotation.copy(ramp.rotation);
+    rampInk.scale.set(1.05, 1.2, 1.02);
+    g.add(ramp, rampInk);
+
+    return g;
+  }
+
+  /** Corrugated blue-gray steel maintenance shed for elevated_overpass rooftops (image_6.png). */
+  private buildMaintenanceShed(): THREE.Group {
+    const g = new THREE.Group();
+    const shedGeo = new THREE.BoxGeometry(3.2, 2.8, 5.2);
+    const shed = new THREE.Mesh(shedGeo, this.corrugatedMat);
+    shed.position.y = 1.4;
+    const ink = new THREE.Mesh(shedGeo, this.inkMat);
+    ink.position.copy(shed.position);
+    ink.scale.set(1.04, 1.04, 1.03);
+    const roofGeo = new THREE.BoxGeometry(3.6, 0.24, 5.6);
+    const roof = new THREE.Mesh(roofGeo, this.darkSteelMat);
+    roof.position.y = 2.9;
+    roof.rotation.z = -0.14;
+    const roofInk = new THREE.Mesh(roofGeo, this.inkMat);
+    roofInk.position.copy(roof.position);
+    roofInk.rotation.copy(roof.rotation);
+    roofInk.scale.set(1.03, 1.15, 1.03);
+    const ventGeo = new THREE.BoxGeometry(0.95, 0.65, 1.2);
+    const vent = new THREE.Mesh(ventGeo, this.metalMat);
+    vent.position.set(-0.6, 0.34, 3.15);
+    g.add(shed, ink, roof, roofInk, vent);
+    return g;
+  }
+
+  /** Twin elevated NYC commuter subway viaduct tracks beneath web_swing/subway_canyon (image_4.png). */
+  private buildSubwayViaduct(seg: TrackSegment, zSign: -1 | 1): THREE.Group {
+    const g = new THREE.Group();
+    g.name = 'SubwayViaduct';
+    const wZ = (z: number) => z * zSign;
+    const centerZ = wZ(seg.startZ + seg.length * 0.5);
+    const deckY = seg.deckY - SUBWAY_VIADUCT_DROP;
+    const viaductW = 10.6;
+
+    // Steel box girder bridge bed.
+    const bedGeo = new THREE.BoxGeometry(viaductW, 0.85, seg.length);
+    const bed = new THREE.Mesh(bedGeo, this.subwayTrackMat);
+    bed.position.set(0, deckY - 0.425, centerZ);
+    const bedInk = new THREE.Mesh(bedGeo, this.inkMat);
+    bedInk.position.copy(bed.position);
+    bedInk.scale.set(1.02, 1.1, 1.002);
+    g.add(bed, bedInk);
+
+    // Dual rail pairs per track (-2.35 and +2.35).
+    const railGeo = new THREE.BoxGeometry(0.14, 0.18, seg.length);
+    for (const trackX of [-2.35, 2.35]) {
+      for (const side of [-0.72, 0.72]) {
+        const rail = new THREE.Mesh(railGeo, this.metalMat);
+        rail.position.set(trackX + side, deckY + 0.09, centerZ);
+        g.add(rail);
+      }
+    }
+
+    // Wooden cross-ties spaced cleanly along the viaduct bed.
+    const tieGeo = new THREE.BoxGeometry(2.1, 0.09, 0.34);
+    const tieCount = Math.max(4, Math.floor(seg.length / 2.2));
+    for (let i = 0; i < tieCount; i++) {
+      const tz = wZ(seg.startZ + ((i + 0.5) / tieCount) * seg.length);
+      for (const trackX of [-2.35, 2.35]) {
+        const tie = new THREE.Mesh(tieGeo, this.subwayTieMat);
+        tie.position.set(trackX, deckY + 0.03, tz);
+        g.add(tie);
+      }
+    }
+
+    // Yellow/black caution grated maintenance walkways flanking both outer edges (image_4.png).
+    const walkGeo = new THREE.BoxGeometry(1.15, 0.18, seg.length);
+    for (const side of [-1, 1] as const) {
+      const walk = new THREE.Mesh(walkGeo, this.tunnelCurbMat);
+      walk.position.set(side * (viaductW * 0.5 - 0.52), deckY + 0.09, centerZ);
+      g.add(walk);
+    }
+
+    // Heavy steel viaduct support columns dropping down to street canyon.
+    const colH = Math.max(6, deckY - 0.85 - CANYON_Y);
+    const colGeo = new THREE.BoxGeometry(0.95, colH, 0.95);
+    const colCount = Math.max(1, Math.floor(seg.length / 18));
+    for (let i = 0; i < colCount; i++) {
+      const cz = wZ(seg.startZ + ((i + 0.5) / colCount) * seg.length);
+      for (const side of [-1, 1] as const) {
+        const col = new THREE.Mesh(colGeo, this.darkSteelMat);
+        col.position.set(side * 4.2, CANYON_Y + colH * 0.5, cz);
+        g.add(col);
+      }
+    }
+    return g;
+  }
+
+  /**
+   * Single-lane shut-off catwalk over bubbling neon-green mutagen acid pool / dimension chasm
+   * (image_7.png & image_5.png). Strict visual read: ONLY 1 lane open!
+   */
+  private buildNarrowCatwalkSegment(
+    seg: TrackSegment,
+    roadW: number,
+    zSign: -1 | 1,
+    popProps: PopPropRef[],
+  ): THREE.Group {
+    const g = new THREE.Group();
+    g.name = 'NarrowCatwalkSegment';
+    const wZ = (z: number) => z * zSign;
+    const laneW = seg.laneWidth || 2.6;
+    const openLane = seg.openLanes?.[0] ?? 0;
+    const laneX = openLane * laneW;
+    const catwalkW = 2.85;
+    const slabH = 0.52;
+    const poolY = seg.deckY - 2.2;
+    const centerZ = wZ(seg.startZ + seg.length * 0.5);
+
+    // 1. Deep glowing bubbling mutagen acid pool spanning the full chasm beneath & beside closed lanes!
+    const poolW = Math.max(19.0, roadW + 10.6);
+    const poolGeo = new THREE.PlaneGeometry(poolW, seg.length);
+    const pool = new THREE.Mesh(poolGeo, this.mutagenPoolMat);
+    pool.rotation.x = -Math.PI * 0.5;
+    pool.position.set(0, poolY, centerZ);
+    g.add(pool);
+
+    // Solid skyscraper substructure below poolY down to CANYON_Y so catwalk never floats.
+    const baseTopY = poolY - 0.08;
+    const baseH = Math.max(12, baseTopY - CANYON_Y);
+    const baseW = Math.max(roadW + 9.5, 17.9);
+    const baseGeo = new THREE.BoxGeometry(baseW, baseH, seg.length);
+    const baseMesh = new THREE.Mesh(baseGeo, this.bodyMat);
+    baseMesh.position.set(0, baseTopY - baseH * 0.5, centerZ);
+    const baseInk = new THREE.Mesh(baseGeo, this.inkMat);
+    baseInk.position.copy(baseMesh.position);
+    baseInk.scale.set(1.01, 1.005, 1.005);
+    g.add(baseMesh, baseInk);
+
+    // Flanking industrial basin walls, glowing side grates & red pipes (image_7.png).
+    const wallGeo = new THREE.BoxGeometry(1.1, 6.2, seg.length);
+    const grateGeo = new THREE.BoxGeometry(1.4, 0.22, seg.length);
+    const grateStripGeo = new THREE.BoxGeometry(0.18, 0.26, seg.length);
+    const pipeGeo = new THREE.CylinderGeometry(0.32, 0.32, seg.length, 8);
+    for (const side of [-1, 1] as const) {
+      const wall = new THREE.Mesh(wallGeo, this.tunnelWallMat);
+      wall.position.set(side * 8.4, poolY + 3.1, centerZ);
+      g.add(wall);
+
+      const grate = new THREE.Mesh(grateGeo, this.darkSteelMat);
+      grate.position.set(side * 6.9, poolY + 0.38, centerZ);
+      const glowEdge = new THREE.Mesh(grateStripGeo, this.mutagenGrateMat);
+      glowEdge.position.set(side * 6.18, poolY + 0.4, centerZ);
+      g.add(grate, glowEdge);
+
+      const pipe = new THREE.Mesh(pipeGeo, this.oscorpRedPylonMat);
+      pipe.rotation.x = Math.PI * 0.5;
+      pipe.position.set(side * 7.55, seg.deckY + 1.45, centerZ);
+      g.add(pipe);
+    }
+
+    // 2. Single raised metallic catwalk OR glowing electric-blue glass runway (respects gaps!).
+    const walkMat = seg.hasGlassRunway ? this.glassRunwayMat : this.catwalkMat;
+    const addWalkSpan = (startLogicalZ: number, len: number): void => {
+      if (len <= 0.4) return;
+      const cz = wZ(startLogicalZ + len * 0.5);
+      const deckGeo = new THREE.BoxGeometry(catwalkW, slabH, len);
+      const deck = new THREE.Mesh(deckGeo, walkMat);
+      deck.position.set(laneX, seg.deckY - slabH * 0.5, cz);
+      deck.receiveShadow = true;
+      const ink = new THREE.Mesh(deckGeo, this.inkMat);
+      ink.position.copy(deck.position);
+      ink.scale.set(1.045, 1.12, 1.005);
+      g.add(deck, ink);
+
+      // Low side steel guard rails + glowing cyan trim for glass runway.
+      const railGeo = new THREE.BoxGeometry(0.11, 0.44, len);
+      const trimGeo = new THREE.BoxGeometry(0.14, 0.08, len);
+      for (const side of [-1, 1] as const) {
+        const rail = new THREE.Mesh(railGeo, this.darkSteelMat);
+        rail.position.set(laneX + side * (catwalkW * 0.5 + 0.06), seg.deckY + 0.14, cz);
+        g.add(rail);
+        if (seg.hasGlassRunway) {
+          const trim = new THREE.Mesh(trimGeo, this.glassEdgeMat);
+          trim.position.set(laneX + side * (catwalkW * 0.5 - 0.06), seg.deckY + 0.04, cz);
+          g.add(trim);
+        }
+      }
+
+      // Pier support struts down into the bubbling mutagen pool.
+      const pierH = Math.max(0.8, seg.deckY - slabH - poolY);
+      const pierGeo = new THREE.BoxGeometry(0.55, pierH, 0.65);
+      const pierCount = Math.max(1, Math.floor(len / 9.5));
+      for (let i = 0; i < pierCount; i++) {
+        const pz = wZ(startLogicalZ + ((i + 0.5) / pierCount) * len);
+        for (const side of [-0.92, 0.92]) {
+          const pier = new THREE.Mesh(pierGeo, this.darkSteelMat);
+          pier.position.set(laneX + side, poolY + pierH * 0.5, pz);
+          g.add(pier);
+        }
+      }
+    };
+
+    if (
+      seg.hasGap &&
+      seg.gapStartOffset !== undefined &&
+      seg.gapLength !== undefined &&
+      seg.gapLength > 0.5
+    ) {
+      addWalkSpan(seg.startZ, Math.max(0.5, seg.gapStartOffset));
+      const gapEnd = seg.startZ + seg.gapStartOffset + seg.gapLength;
+      addWalkSpan(gapEnd, seg.endZ - gapEnd);
+    } else {
+      addWalkSpan(seg.startZ, seg.length);
+    }
+
+    // 3. Entry yellow/black caution gate barriers blocking off the 2 shut-off lanes!
+    const gateZ = wZ(seg.startZ + 0.55);
+    const barGeo = new THREE.BoxGeometry(2.35, 0.68, 0.24);
+    const postGeo = new THREE.BoxGeometry(0.18, 1.55, 0.24);
+    const beaconGeo = new THREE.SphereGeometry(0.16, 10, 8);
+    for (const lane of [-1, 0, 1] as const) {
+      if (lane === openLane) continue;
+      const barrier = new THREE.Group();
+      barrier.position.set(lane * laneW, seg.deckY, gateZ);
+      const bar = new THREE.Mesh(barGeo, this.tunnelCurbMat);
+      bar.position.y = 1.05;
+      const barInk = new THREE.Mesh(barGeo, this.inkMat);
+      barInk.position.copy(bar.position);
+      barInk.scale.set(1.05, 1.08, 1.15);
+      const postL = new THREE.Mesh(postGeo, this.darkSteelMat);
+      postL.position.set(-0.98, 0.77, 0);
+      const postR = new THREE.Mesh(postGeo, this.darkSteelMat);
+      postR.position.set(0.98, 0.77, 0);
+      const beacon = new THREE.Mesh(beaconGeo, this.blastBeaconWarnMat);
+      beacon.position.set(0, 1.56, 0);
+      barrier.add(bar, barInk, postL, postR, beacon);
+      g.add(barrier);
+      popProps.push({ obj: barrier, tx: 1, ty: 1, tz: 1 });
+    }
+
+    // Clean entry threshold lip under the active open lane.
+    const lipGeo = new THREE.BoxGeometry(catwalkW + 0.3, 0.16, 0.55);
+    const lip = new THREE.Mesh(lipGeo, this.tunnelCurbMat);
+    lip.position.set(laneX, seg.deckY - 0.04, wZ(seg.startZ + 0.26));
+    g.add(lip);
+
     return g;
   }
 
@@ -1650,6 +2468,85 @@ export class CityBuilder {
       }
     }
 
+    // Green mutagen floor-edge trough grates lining both sides of the laboratory deck (image_5.png, image_7.png).
+    const troughGeo = new THREE.BoxGeometry(0.62, 0.06, seg.length);
+    const barCrossGeo = new THREE.BoxGeometry(0.68, 0.09, 0.14);
+    const barCount = Math.max(4, Math.floor(seg.length / 2.8));
+    for (const side of [-1, 1] as const) {
+      const trough = new THREE.Mesh(troughGeo, this.mutagenGrateMat);
+      trough.position.set(side * (halfRoad + 0.56), seg.deckY + 0.3, centerZ);
+      tunnelGroup.add(trough);
+      for (let b = 0; b < barCount; b++) {
+        const bz = wZ(seg.startZ + ((b + 0.5) / barCount) * seg.length);
+        const cross = new THREE.Mesh(barCrossGeo, this.darkSteelMat);
+        cross.position.set(side * (halfRoad + 0.56), seg.deckY + 0.32, bz);
+        tunnelGroup.add(cross);
+      }
+    }
+
+    // Side biohazard containment drums tucked along wall ledges.
+    const drumGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.88, 10);
+    const drumRimGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.09, 10);
+    const drumCount = Math.max(1, Math.floor(seg.length / 16));
+    for (let i = 0; i < drumCount; i++) {
+      const dz = seg.startZ + ((i + 0.25) / drumCount) * seg.length;
+      if (
+        seg.hasGap &&
+        seg.gapStartOffset !== undefined &&
+        seg.gapLength !== undefined &&
+        dz >= seg.startZ + seg.gapStartOffset - 1 &&
+        dz <= seg.startZ + seg.gapStartOffset + seg.gapLength + 1
+      ) {
+        continue;
+      }
+      const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
+      const drum = new THREE.Group();
+      drum.position.set(side * (wallInnerX - 0.72), seg.deckY + 0.32, wZ(dz));
+      const body = new THREE.Mesh(drumGeo, this.tunnelCurbMat);
+      body.position.y = 0.44;
+      const bodyInk = new THREE.Mesh(drumGeo, this.inkMat);
+      bodyInk.position.copy(body.position);
+      bodyInk.scale.setScalar(1.07);
+      const top = new THREE.Mesh(drumRimGeo, this.darkSteelMat);
+      top.position.y = 0.88;
+      drum.add(body, bodyInk, top);
+      tunnelGroup.add(drum);
+      popProps.push({ obj: drum, tx: 1, ty: 1, tz: 1 });
+    }
+
+    // Glowing electric-blue glass center strip inside tunnel (image_5.png).
+    if (seg.hasGlassRunway) {
+      const stripLane = seg.openLanes?.[0] ?? 0;
+      const stripX = stripLane * (seg.laneWidth || 2.6);
+      const stripW = 2.75;
+      const addGlassSpan = (startLogicalZ: number, len: number): void => {
+        if (len <= 0.4) return;
+        const gz = wZ(startLogicalZ + len * 0.5);
+        const stripGeo = new THREE.BoxGeometry(stripW, 0.06, len);
+        const strip = new THREE.Mesh(stripGeo, this.glassRunwayMat);
+        strip.position.set(stripX, seg.deckY + 0.03, gz);
+        tunnelGroup.add(strip);
+        const railGeo = new THREE.BoxGeometry(0.11, 0.09, len);
+        for (const side of [-1, 1] as const) {
+          const rail = new THREE.Mesh(railGeo, this.darkSteelMat);
+          rail.position.set(stripX + side * (stripW * 0.5 + 0.05), seg.deckY + 0.04, gz);
+          tunnelGroup.add(rail);
+        }
+      };
+      if (
+        seg.hasGap &&
+        seg.gapStartOffset !== undefined &&
+        seg.gapLength !== undefined &&
+        seg.gapLength > 0.5
+      ) {
+        addGlassSpan(seg.startZ, Math.max(0.5, seg.gapStartOffset));
+        const gapEnd = seg.startZ + seg.gapStartOffset + seg.gapLength;
+        addGlassSpan(gapEnd, seg.endZ - gapEnd);
+      } else {
+        addGlassSpan(seg.startZ, seg.length);
+      }
+    }
+
     return tunnelGroup;
   }
 
@@ -1688,9 +2585,16 @@ export class CityBuilder {
     endY?: number,
     zSign: -1 | 1 = -1,
     isTunnel = false,
+    useYellowRamp = false,
   ): void {
     const slabH = 0.6;
-    const mat = isRamp ? this.rampMat : isTunnel ? this.tunnelDeckMat : this.deckMat;
+    const mat = isRamp
+      ? useYellowRamp
+        ? this.yellowRampMat
+        : this.rampMat
+      : isTunnel
+        ? this.tunnelDeckMat
+        : this.deckMat;
 
     if (isRamp && startY !== undefined && endY !== undefined) {
       const rise = endY - startY;
@@ -1768,9 +2672,12 @@ export class CityBuilder {
     const rng = makeRng(seg.propsSeed || seg.id * 997 + 17);
     const wZ = (z: number) => z * zSign;
     const roadW = Math.max(8.4, seg.roadWidth || 8.4);
-    const environmentStyle: 'rooftop' | 'indoor_tunnel' =
-      seg.environmentStyle === 'indoor_tunnel' ? 'indoor_tunnel' : 'rooftop';
+    const environmentStyle: NonNullable<TrackSegment['environmentStyle']> =
+      seg.environmentStyle ?? 'rooftop';
     const isTunnel = environmentStyle === 'indoor_tunnel';
+    const isNarrowCatwalk = environmentStyle === 'narrow_catwalk';
+    const isOverpass = environmentStyle === 'elevated_overpass';
+    const isSubwayCanyon = environmentStyle === 'subway_canyon';
     const popProps: PopPropRef[] = [];
     let rooftopPropsGroup: THREE.Group | null = null;
     let tunnelGroup: THREE.Group | null = null;
@@ -1822,11 +2729,11 @@ export class CityBuilder {
       cInk.position.copy(cornice.position);
       cInk.scale.set(1.03, 1.1, 1.1);
       group.add(cornice, cInk);
-    } else if (seg.mode === 'web_swing') {
-      // Wide open street canyon chasm bridged by dark riveted steel Manhattan skyway girder trusses!
+    } else if (seg.mode === 'web_swing' || isSubwayCanyon) {
+      // Wide open street canyon chasm bridged by widened Manhattan skyway girder trusses!
       if (seg.length > 0 && seg.hasWebAnchor !== false) {
         const beamCount = Math.max(1, Math.floor(seg.length / 22));
-        const spanW = roadW + 28;
+        const spanW = roadW + 30;
         const chordGeo = new THREE.BoxGeometry(spanW, 0.42, 0.58);
         const strutVGeo = new THREE.BoxGeometry(0.22, 1.75, 0.28);
         const strutDGeo = new THREE.BoxGeometry(0.16, 2.75, 0.2);
@@ -1872,14 +2779,17 @@ export class CityBuilder {
             }
           }
 
-          // Anchored side hanger columns tied flush into flanking skyscrapers.
+          // Anchored side hanger columns pushed wide (|x| = 16.4 m) to guarantee side-on camera clearance!
           for (const side of [-1, 1] as const) {
             const col = new THREE.Mesh(hangerGeo, this.darkSteelMat);
-            col.position.set(side * (roadW * 0.5 + 11.2), seg.deckY + 7.5, zMid);
+            col.position.set(side * (roadW * 0.5 + 12.2), seg.deckY + 7.5, zMid);
             group.add(col);
           }
         }
       }
+
+      // Twin elevated NYC commuter subway viaduct underneath the swing arc (image_4.png).
+      group.add(this.buildSubwayViaduct(seg, zSign));
     } else if (seg.mode === 'free_fall') {
       // Portal tunnel walls frame open void downward without solid roof blocking view.
       const frameGeo = new THREE.TorusGeometry(6.8, 0.28, 8, 28);
@@ -1887,9 +2797,14 @@ export class CityBuilder {
       const frame = new THREE.Mesh(frameGeo, this.holoArchMat);
       frame.position.set(0, seg.deckY, zMid);
       group.add(frame);
+    } else if (isNarrowCatwalk) {
+      // Single-lane shut-off catwalk over bubbling mutagen pool — hides wide rooftop deck & parapets!
+      rooftopPropsGroup = this.buildNarrowCatwalkSegment(seg, roadW, zSign, popProps);
+      group.add(rooftopPropsGroup);
     } else {
-      // Standard rooftop, ramp, or enclosed indoor reactor tunnel with genuine gap cutouts!
+      // Standard rooftop, elevated overpass, ramp, or enclosed indoor reactor tunnel with genuine gap cutouts!
       const isRamp = Math.abs(seg.deckY - seg.elevation) > 0.05 && seg.length > 0;
+      const useYellowRamp = isOverpass && isRamp;
       if (isRamp) {
         this.addDeckSlab(
           group,
@@ -1902,6 +2817,7 @@ export class CityBuilder {
           seg.deckY,
           zSign,
           isTunnel,
+          useYellowRamp,
         );
       } else if (
         seg.hasGap &&
@@ -1927,28 +2843,56 @@ export class CityBuilder {
         group.add(tunnelGroup);
       } else {
         rooftopPropsGroup = new THREE.Group();
-        rooftopPropsGroup.name = 'RooftopProps';
+        rooftopPropsGroup.name = isOverpass ? 'OverpassProps' : 'RooftopProps';
 
-        // Outer rooftop set-dressing props (strictly outside active lanes: |x| >= roadW*0.5 + 1.8).
-        const propCount = Math.min(4, Math.max(1, Math.floor(seg.length / 18)));
-        for (let i = 0; i < propCount; i++) {
-          const offset = (i + 0.5) / propCount;
-          const propZ = seg.startZ + offset * seg.length;
-          if (
-            seg.hasGap &&
-            seg.gapStartOffset !== undefined &&
-            seg.gapLength !== undefined &&
-            propZ >= seg.startZ + seg.gapStartOffset - 1 &&
-            propZ <= seg.startZ + seg.gapStartOffset + seg.gapLength + 1
-          ) {
-            continue;
+        if (isOverpass) {
+          // Giant orange fuel-tank silos + yellow perforated climb ramps, corrugated sheds, & twin red pylons (image_6.png, image_3.png).
+          const midZ = seg.startZ + seg.length * 0.5;
+          const siloSide: -1 | 1 = seg.index % 2 === 0 ? -1 : 1;
+          if (seg.hasOrangeTankRamp || seg.length >= 20) {
+            const silo = this.buildOrangeFuelTankRamp();
+            silo.position.set(siloSide * (roadW * 0.5 + 2.6), seg.deckY, wZ(midZ));
+            if (zSign < 0) silo.rotation.y = 0;
+            rooftopPropsGroup.add(silo);
+            popProps.push({ obj: silo, tx: 1, ty: 1, tz: 1 });
           }
-          const side: -1 | 1 = rng() > 0.5 ? 1 : -1;
-          const prop = this.buildRooftopProp(Math.floor(rng() * 4));
-          prop.position.set(side * (roadW * 0.5 + 2.3 + rng() * 1.4), seg.deckY, wZ(propZ));
-          prop.rotation.y = side === -1 ? Math.PI * 0.12 : -Math.PI * 0.12;
-          rooftopPropsGroup.add(prop);
-          popProps.push({ obj: prop, tx: 1, ty: 1, tz: 1 });
+
+          const shed = this.buildMaintenanceShed();
+          shed.position.set(-siloSide * (roadW * 0.5 + 2.95), seg.deckY, wZ(seg.startZ + seg.length * 0.62));
+          rooftopPropsGroup.add(shed);
+          popProps.push({ obj: shed, tx: 1, ty: 1, tz: 1 });
+
+          // Twin red Oscorp plasma pylons flanking the skyline edge!
+          for (const pSide of [-1, 1] as const) {
+            const pylon = this.buildOscorpRedPylon();
+            pylon.position.set(pSide * (roadW * 0.5 + 1.95), seg.deckY, wZ(seg.startZ + Math.min(6, seg.length * 0.22)));
+            rooftopPropsGroup.add(pylon);
+            popProps.push({ obj: pylon, tx: 1, ty: 1, tz: 1 });
+          }
+        } else {
+          // Outer rooftop set-dressing props (strictly outside active lanes: |x| >= roadW*0.5 + 1.8).
+          const propCount = Math.min(4, Math.max(1, Math.floor(seg.length / 18)));
+          for (let i = 0; i < propCount; i++) {
+            const offset = (i + 0.5) / propCount;
+            const propZ = seg.startZ + offset * seg.length;
+            if (
+              seg.hasGap &&
+              seg.gapStartOffset !== undefined &&
+              seg.gapLength !== undefined &&
+              propZ >= seg.startZ + seg.gapStartOffset - 1 &&
+              propZ <= seg.startZ + seg.gapStartOffset + seg.gapLength + 1
+            ) {
+              continue;
+            }
+            const side: -1 | 1 = rng() > 0.5 ? 1 : -1;
+            const prop = rng() < 0.22
+              ? this.buildOscorpRedPylon()
+              : this.buildRooftopProp(Math.floor(rng() * 4));
+            prop.position.set(side * (roadW * 0.5 + 2.3 + rng() * 1.4), seg.deckY, wZ(propZ));
+            prop.rotation.y = side === -1 ? Math.PI * 0.12 : -Math.PI * 0.12;
+            rooftopPropsGroup.add(prop);
+            popProps.push({ obj: prop, tx: 1, ty: 1, tz: 1 });
+          }
         }
 
         // Mumbattan colorful festival garlands & ornate arches high across rooftops!
@@ -2027,6 +2971,9 @@ export class CityBuilder {
       Math.round((seg.roadWidth || 8.4) * 10),
       seg.propsSeed,
       seg.environmentStyle ?? 'rooftop',
+      seg.openLanes ? seg.openLanes.join(',') : '',
+      seg.hasGlassRunway ? 1 : 0,
+      seg.hasOrangeTankRamp ? 1 : 0,
       seg.hasBlastDoor ? 1 : 0,
       seg.hasTunnelExitPortal ? 1 : 0,
     ].join(':');
@@ -2066,6 +3013,9 @@ export class CityBuilder {
     const activeKeys = new Set<string>();
     const groupShiftZ = -originZ * zSign;
     const playerWorldZ = (snapshot.distance - originZ) * zSign;
+    let hasSubway = false;
+    let bestSubwayDist = Infinity;
+    let subwayDeckY = 0;
 
     for (const seg of snapshot.segments) {
       const key = this.getSegmentKey(seg);
@@ -2079,6 +3029,15 @@ export class CityBuilder {
       entry.group.position.z = groupShiftZ;
       entry.group.visible = true;
       entry.lastUsedFrame = this.frameCounter;
+
+      if (seg.mode === 'web_swing' || seg.environmentStyle === 'subway_canyon') {
+        hasSubway = true;
+        const dSeg = Math.abs(seg.startZ + seg.length * 0.5 - snapshot.distance);
+        if (dSeg < bestSubwayDist) {
+          bestSubwayDist = dSeg;
+          subwayDeckY = seg.deckY;
+        }
+      }
 
       // Explicitly toggle rooftop vs tunnel vs door/portal visibility on pooled entries.
       const isTunnel = seg.environmentStyle === 'indoor_tunnel';
@@ -2127,6 +3086,11 @@ export class CityBuilder {
         p.obj.scale.set(p.tx * propScale, p.ty * propScale, p.tz * propScale);
       }
     }
+
+    this.hasActiveSubway = hasSubway;
+    this.activeSubwayDeckY = subwayDeckY;
+    this.subwayGroup.visible = hasSubway;
+    this.targetCanyonExtraOffset = hasSubway ? 1.8 : 0;
 
     // Evict stale segments outside active track window to keep GPU memory tight.
     for (const [key, entry] of this.segmentPool.entries()) {
@@ -2192,15 +3156,25 @@ export class CityBuilder {
     this.cityGroundMesh.position.set(0, CANYON_Y - 0.15, playerPos.z + zSign * 95);
     this.textures.road.offset.y -= safeDt * speed * 0.08 * -zSign;
 
+    // Gently churn bubbling mutagen acid pools / holo chasms.
+    this.textures.mutagenPool.offset.x += safeDt * 0.08;
+    this.textures.mutagenPool.offset.y += safeDt * 0.14 * -zSign;
+
+    // Smoothly widen skyscraper canyon extra clearance on web_swing / subway_canyon segments.
+    const canyonK = 1 - Math.exp(-safeDt * 4.5);
+    this.canyonExtraOffset += (this.targetCanyonExtraOffset - this.canyonExtraOffset) * canyonK;
+
     // Recycle flanking Manhattan skyscrapers seamlessly along player Z.
     const span = 260;
     if (scrollDistance !== undefined) {
       for (const b of this.buildings) {
         const wrapped = (((b.offsetZ - scrollDistance * 0.92) % span) + span) % span - 35;
+        b.group.position.x = b.baseX + b.side * this.canyonExtraOffset;
         b.group.position.z = playerPos.z + zSign * wrapped;
       }
     } else {
       for (const b of this.buildings) {
+        b.group.position.x = b.baseX + b.side * this.canyonExtraOffset;
         const rel = b.group.position.z - playerPos.z;
         if (zSign < 0) {
           if (rel > 45) b.group.position.z -= span;
@@ -2218,6 +3192,17 @@ export class CityBuilder {
       car.offsetZ += car.dir * car.speed * safeDt;
       const worldZ = playerPos.z + zSign * (((car.offsetZ + 2300) % 230) - 25);
       car.mesh.position.z = worldZ;
+    }
+
+    // Animate streaking metallic silver NYC commuter subway trains below web_swing/subway_canyon!
+    if (this.hasActiveSubway) {
+      const trainY = this.activeSubwayDeckY - SUBWAY_VIADUCT_DROP + 0.12;
+      const subwaySpan = 200;
+      for (const tr of this.subwayTrains) {
+        tr.offsetZ += tr.dir * tr.speed * safeDt;
+        const wrapped = (((tr.offsetZ + 2000) % subwaySpan) + subwaySpan) % subwaySpan - 35;
+        tr.mesh.position.set(tr.trackX, trainY, playerPos.z + zSign * wrapped);
+      }
     }
 
     // Animate dimension weather around camera/player.
@@ -2287,6 +3272,14 @@ export class CityBuilder {
         for (const mat of mats) mat.dispose();
       }
     });
+    const disposedSubwayGeos = new Set<THREE.BufferGeometry>();
+    this.subwayGroup.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && m.geometry && !disposedSubwayGeos.has(m.geometry)) {
+        disposedSubwayGeos.add(m.geometry);
+        m.geometry.dispose();
+      }
+    });
     this.portalGroup.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
@@ -2332,6 +3325,22 @@ export class CityBuilder {
     this.blastBeaconOpenMat.dispose();
     this.portalArchOuterMat.dispose();
     this.portalArchInnerMat.dispose();
+    this.glassRunwayMat.dispose();
+    this.catwalkMat.dispose();
+    this.mutagenPoolMat.dispose();
+    this.mutagenGrateMat.dispose();
+    this.orangeTankMat.dispose();
+    this.yellowRampMat.dispose();
+    this.redWhiteStripeMat.dispose();
+    this.corrugatedMat.dispose();
+    this.oscorpRedPylonMat.dispose();
+    this.subwayCarMat.dispose();
+    this.subwayWindowMat.dispose();
+    this.subwayHeadlightMat.dispose();
+    this.subwayTrackMat.dispose();
+    this.subwayTieMat.dispose();
+    this.cautionGreenMat.dispose();
+    this.glassEdgeMat.dispose();
     for (const m of this.facadeMats) m.dispose();
     for (const m of this.billboardMats) m.dispose();
 
@@ -2350,6 +3359,14 @@ export class CityBuilder {
     this.textures.blastDoor.dispose();
     this.textures.blastHeader.dispose();
     this.textures.curbHazard.dispose();
+    this.textures.glassRunway.dispose();
+    this.textures.catwalkDeck.dispose();
+    this.textures.mutagenPool.dispose();
+    this.textures.orangeTank.dispose();
+    this.textures.yellowRamp.dispose();
+    this.textures.redWhiteStripe.dispose();
+    this.textures.corrugatedMetal.dispose();
+    this.textures.subwayCar.dispose();
     for (const set of Object.values(this.textures.billboardSets)) {
       for (const t of set) t.dispose();
     }

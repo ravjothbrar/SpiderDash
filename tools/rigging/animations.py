@@ -72,7 +72,7 @@ CLIP_SPECS: dict[str, tuple[float, bool]] = {
     "dodge_right": (0.32, False),
     "air_dodge_left": (0.36, False),
     "air_dodge_right": (0.36, False),
-    "jump": (0.55, False),
+    "jump": (0.72, False),
     "flip": (0.60, False),
     "fast_fall": (0.35, False),
     "slide": (0.50, False),
@@ -186,9 +186,11 @@ def _arm_rot(
     return target @ bring_down
 
 
-def _forearm_rot(bend: float = 0.0, twist: float = 0.0, side: int = 1) -> Matrix:
-    """Elbow hinge bending forearm forward (towards +Z in neutral arm plane)."""
-    return _rot_x(-bend) @ _rot_y(side * twist)
+def _forearm_rot(bend: float = 0.0, twist: float = 0.0, side: int = 1, rest_out: float = 45.0) -> Matrix:
+    """Elbow hinge bending forearm forward (towards +Z in arm's neutral hanging plane)."""
+    bring_down = _rot_z(-side * rest_out)
+    bring_up = _rot_z(side * rest_out)
+    return bring_up @ _rot_x(-bend) @ _rot_y(side * twist) @ bring_down
 
 
 def _leg_rot(pitch: float = 0.0, out: float = 0.0, yaw: float = 0.0, side: int = 1) -> Matrix:
@@ -239,15 +241,19 @@ class PoseBuilder:
 
     def arm_l(self, pitch: float = 0.0, out: float = 14.0, twist: float = 0.0, elbow: float = 18.0, wrist_pitch: float = 0.0, wrist_roll: float = 0.0) -> None:
         self.rot["LeftUpperArm"] = _arm_rot(1, pitch, out, twist, self.rest_arm_out_l)
-        self.rot["LeftForeArm"] = _forearm_rot(elbow, 0.0, 1)
+        self.rot["LeftForeArm"] = _forearm_rot(elbow, 0.0, 1, self.rest_arm_out_l)
         if wrist_pitch or wrist_roll:
-            self.rot["LeftHand"] = _euler_yxz(wrist_pitch, 0.0, wrist_roll)
+            bring_down = _rot_z(-self.rest_arm_out_l)
+            bring_up = _rot_z(self.rest_arm_out_l)
+            self.rot["LeftHand"] = bring_up @ _euler_yxz(wrist_pitch, 0.0, wrist_roll) @ bring_down
 
     def arm_r(self, pitch: float = 0.0, out: float = 14.0, twist: float = 0.0, elbow: float = 18.0, wrist_pitch: float = 0.0, wrist_roll: float = 0.0) -> None:
         self.rot["RightUpperArm"] = _arm_rot(-1, pitch, out, twist, self.rest_arm_out_r)
-        self.rot["RightForeArm"] = _forearm_rot(elbow, 0.0, -1)
+        self.rot["RightForeArm"] = _forearm_rot(elbow, 0.0, -1, self.rest_arm_out_r)
         if wrist_pitch or wrist_roll:
-            self.rot["RightHand"] = _euler_yxz(wrist_pitch, 0.0, wrist_roll)
+            bring_down = _rot_z(self.rest_arm_out_r)
+            bring_up = _rot_z(-self.rest_arm_out_r)
+            self.rot["RightHand"] = bring_up @ _euler_yxz(wrist_pitch, 0.0, wrist_roll) @ bring_down
 
     def leg_l(self, pitch: float = 0.0, knee: float = 4.0, out: float = 0.0, yaw: float = 0.0, foot_pitch: float = 0.0, toe_pitch: float = 0.0) -> None:
         self.rot["LeftUpLeg"] = _leg_rot(pitch, out, yaw, 1)
@@ -295,57 +301,74 @@ def _goblin_glider_pose(
     s = math.sin(two_pi_u)
     c = math.cos(two_pi_u)
     s2 = math.sin(4.0 * math.pi * u)
+    c2 = math.cos(4.0 * math.pi * u)
     env = math.sin(math.pi * u) ** 0.8
 
     if clip == "idle":
-        return ((0.018 * s, 0.008 * c, 0.0), 1.5 * c, 6.0 * s, -2.5 * s)
+        return ((0.020 * s, 0.44 + 0.035 * c, 0.0), 1.5 * c, 6.0 * s, -2.5 * s)
     if clip == "run":
-        return ((0.040 * s, 0.014 * (-math.cos(4.0 * math.pi * u)), 0.02), 6.0, -8.0 + 8.0 * s, 9.0 * s)
+        return ((0.07 * s, 0.52 + 0.045 * s, 0.02), 8.0 + 2.0 * c, -6.0 + 8.0 * s, 11.0 * s)
     if clip in ("dodge_left", "dodge_right"):
         d = 1.0 if clip == "dodge_left" else -1.0
         d_env = math.sin(math.pi * u) ** 0.80
-        return ((d * 0.12 * d_env, 0.01 * d_env, 0.0), 5.0 * d_env, d * 12.0 * d_env, -d * 18.0 * d_env)
+        return ((d * 0.14 * d_env, 0.54 + 0.04 * d_env, 0.0), 5.0 * d_env, d * 12.0 * d_env, -d * 24.0 * d_env)
     if clip in ("air_dodge_left", "air_dodge_right"):
         d = 1.0 if clip == "air_dodge_left" else -1.0
         tuck = math.sin(math.pi * u) ** 0.75
         return (
-            (d * 0.08 * tuck, 0.14 * tuck, 0.02 * tuck),
+            (d * 0.08 * tuck, 0.54 + 0.14 * tuck, 0.02 * tuck),
             8.0 * tuck,
             d * 10.0 * math.sin(math.pi * u),
             -d * 360.0 * _ease_in_out_cubic(u),
         )
     if clip == "web_swing":
-        return ((0.05 * s, 0.18 + 0.04 * c, 0.04), 16.0 + 4.0 * c, -10.0, 14.0 * s)
+        return ((0.06 * s, 0.62 + 0.06 * c, 0.04), 14.0 + 4.0 * c, -8.0, 16.0 * s)
     if clip == "wall_crawl":
-        return ((0.03 * s, 0.06 + 0.03 * s2, 0.04), -18.0, 8.0 * s, 6.0 * s)
+        return ((0.03 * s, 0.52 + 0.04 * s2, 0.04), -18.0, 8.0 * s, 6.0 * s)
     if clip == "free_fall":
         fl2 = math.sin(4.0 * math.pi * u + 0.5)
-        return ((0.04 * s, -0.04 + 0.03 * fl2, 0.04), 38.0 + 6.0 * s, 8.0 * s, 12.0 * fl2)
+        return ((0.04 * s, 0.48 + 0.04 * fl2, 0.04), 32.0 + 6.0 * s, 8.0 * s, 12.0 * fl2)
     if clip == "fast_fall":
         dive = _ease_out_cubic(min(u * 2.2, 1.0))
-        return ((0.0, -0.08 * dive, 0.04 * dive), 46.0 * dive, 0.0, 4.0 * s2 * dive)
+        return ((0.0, 0.48 - 0.10 * dive, 0.04 * dive), 42.0 * dive, 0.0, 4.0 * s2 * dive)
     if clip == "jump":
-        jump_y = _keyframes(u, [(0.0, -0.05), (0.20, 0.05), (0.50, 0.24), (0.80, 0.14), (1.0, 0.0)])
-        crouch = _bump(u, 0.50, 0.45)
-        return ((0.0, jump_y, 0.01), 6.0 * crouch, -8.0 * crouch, 4.0 * crouch)
+        parab = 4.0 * u * (1.0 - u)
+        jump_y = 0.52 + 0.34 * parab
+        crouch = math.sin(math.pi * u) ** 1.15
+        # Nose pitches UP (rx < 0) during booster climb, levels smoothly over apex & descent
+        nose_rx = 4.0 - 16.0 * s * math.sin(math.pi * u)
+        return ((0.0, jump_y, 0.01 * crouch), nose_rx, -6.0 * crouch, 4.0 * crouch)
     if clip == "flip":
         tuck = math.sin(math.pi * u) ** 0.65
-        return ((0.0, 0.20 * tuck, 0.0), 360.0 * _ease_in_out_cubic(u), 0.0, 0.0)
+        return ((0.0, 0.52 + 0.24 * tuck, 0.0), 360.0 * _ease_in_out_cubic(u), 0.0, 0.0)
     if clip == "slide":
         s_env = _slide_env(u)
-        return ((-0.02 * s_env, 0.04 * s_env, 0.01 * s_env), 5.0 * s_env, -10.0 * s_env, -7.0 * s_env)
+        return ((-0.02 * s_env, 0.16 + 0.36 * (1.0 - s_env), 0.01 * s_env), 6.0 * s_env, -8.0 * s_env, -6.0 * s_env)
     if clip == "boss_hover":
-        return ((0.04 * s, 0.06 + 0.08 * s, 0.02 * c), 6.0 + 4.0 * c, 8.0 * s, -5.0 * s)
+        return ((0.04 * s, 0.52 + 0.08 * s, 0.02 * c), 6.0 + 4.0 * c, 8.0 * s, -5.0 * s)
     if clip == "attack":
         wind = _keyframes(u, [(0.0, 0.0), (0.26, -1.0), (0.54, 1.0), (0.82, 0.45), (1.0, 0.0)], _ease_cos)
         fwd = _keyframes(u, [(0.0, 0.0), (0.24, -0.05), (0.54, 0.14), (1.0, 0.0)], _ease_out_cubic)
-        return ((0.0, -0.02 * max(0.0, wind), fwd), 6.0, -20.0 * wind, 8.0 * wind)
+        return ((0.0, 0.50 - 0.03 * max(0.0, wind), fwd), 6.0, -20.0 * wind, 8.0 * wind)
+    if clip == "counter":
+        phase = _keyframes(u, [(0.0, 0.0), (0.34, -1.0), (0.64, 1.0), (1.0, 0.0)], _ease_in_out_cubic)
+        return ((0.0, 0.52 + 0.04 * max(0.0, -phase) - 0.02 * max(0.0, phase), 0.08 * phase), 8.0 * phase, -12.0 * phase, 5.0 * phase)
+    if clip == "flurry":
+        return ((0.03 * s, 0.52 + 0.03 * c2, 0.04), 8.0 + 2.0 * c, -8.0 * s, 8.0 * s)
     if clip == "boss_attack":
         charge = _keyframes(u, [(0.0, 0.0), (0.38, -1.0), (0.64, 1.0), (1.0, 0.0)], _ease_in_out_cubic)
-        return ((0.0, 0.10 * max(0.0, -charge) - 0.04 * max(0.0, charge), 0.14 * charge), 10.0 * charge, -18.0 * charge, 4.0 * charge)
+        return ((0.0, 0.52 + 0.12 * max(0.0, -charge) - 0.05 * max(0.0, charge), 0.14 * charge), 10.0 * charge, -18.0 * charge, 4.0 * charge)
     if clip in ("boss_stagger", "stumble"):
-        return ((-0.06 * env, -0.02 * env, 0.0), -14.0 * env, 16.0 * s * env, 18.0 * env)
-    return ((0.0, 0.02 * s, 0.0), 4.0 * c, 0.0, 6.0 * s)
+        return ((-0.06 * env, 0.48 - 0.04 * env, 0.0), -14.0 * env, 16.0 * s * env, 18.0 * env)
+    if clip == "ko":
+        t = _ease_out_cubic(u)
+        arc = math.sin(math.pi * min(u * 1.35, 1.0))
+        return ((0.0, 0.48 * (1.0 - t) + 0.08 * t + 0.10 * arc, -0.22 * t), -28.0 * t, 14.0 * t, 20.0 * t)
+    if clip == "tag_in":
+        drop = _keyframes(u, [(0.0, 0.90), (0.42, 0.42), (0.70, 0.48), (1.0, 0.44)], _ease_out_cubic)
+        crouch = _keyframes(u, [(0.0, 0.25), (0.42, 1.0), (0.68, 0.65), (1.0, 0.0)], _ease_cos)
+        return ((0.0, drop, 0.04 * crouch), 8.0 * crouch, -6.0 * crouch, 4.0 * crouch)
+    return ((0.0, 0.48 + 0.03 * s, 0.0), 4.0 * c, 0.0, 6.0 * s)
 
 
 def _apply_goblin_hips_lock(
@@ -394,12 +417,23 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         p.set_euler("LeftShoulder", rz=2.0 * breath)
         p.set_euler("RightShoulder", rz=-2.0 * breath)
         if prof.get("prop_web_bangle_visible_in_idle_only"):
-            # Pavitr holds his web line gracefully across his torso in idle
-            p.arm_r(pitch=68.0 + 3.0 * breath, out=30.0, twist=12.0, elbow=82.0 + 4.0 * breath)
-            p.arm_l(pitch=34.0 + 2.0 * breath, out=28.0, twist=-10.0, elbow=46.0 + 3.0 * breath)
+            # Pavitr frames his web line & gold spool bangle naturally across his torso in idle
+            p.arm_r(pitch=34.0 + 2.5 * breath, out=46.0, twist=-6.0, elbow=52.0 + 3.0 * breath)
+            p.arm_l(pitch=22.0 + 2.0 * breath, out=38.0, twist=-4.0, elbow=40.0 + 2.5 * breath)
         elif is_goblin:
-            p.set_pos("Hips", dx=0.018 * sway, dy=-0.075 - 0.015 * breath, dz=0.0)
-            p.set_euler("Hips", rx=6.0, ry=10.0 * sway, rz=-2.0 * sway)
+            g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
+            _apply_goblin_hips_lock(
+                p,
+                prof,
+                g_pos,
+                g_rx,
+                g_ry,
+                g_rz,
+                crouch_dy=-0.075 - 0.015 * breath,
+                torso_rx=6.0,
+                torso_ry=8.0 * sway,
+                torso_rz=-2.0 * sway,
+            )
             p.spine_chain(pitch=14.0 + 2.0 * breath, yaw=-6.0 * sway, roll=2.0 * sway)
             p.arm_l(pitch=18.0 + 4.0 * breath, out=28.0, elbow=44.0)
             p.arm_r(pitch=32.0 + 5.0 * breath, out=30.0, elbow=56.0)
@@ -425,14 +459,25 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
 
     elif clip == "run":
         if is_goblin:
-            # Glider surf-cruise crouch with dynamic carving bank (boots locked to GliderRoot!)
+            # Hovering glider jet-surf cruise: steady athletic bend & smooth carving bank (zero knee-pumping!)
             g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
-            _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.10 - 0.022 * c2, torso_rx=8.0, torso_ry=-6.0 + 4.0 * s, torso_rz=0.0)
-            p.spine_chain(pitch=22.0 + 3.0 * c2, yaw=12.0 - 5.0 * s, roll=-5.0 * s, head_stab=0.84)
-            p.arm_l(pitch=-24.0 + 12.0 * s, out=40.0, elbow=40.0 + 6.0 * c2)
-            p.arm_r(pitch=44.0 - 10.0 * s, out=34.0, elbow=60.0 + 6.0 * (-c2))
-            p.leg_l(pitch=30.0 + 5.0 * c2, knee=54.0 + 8.0 * c2, out=18.0, foot_pitch=-20.0)
-            p.leg_r(pitch=22.0 - 4.0 * c2, knee=46.0 - 6.0 * c2, out=16.0, foot_pitch=-22.0)
+            _apply_goblin_hips_lock(
+                p,
+                prof,
+                g_pos,
+                g_rx,
+                g_ry,
+                g_rz,
+                crouch_dy=-0.085,
+                torso_rx=8.0,
+                torso_ry=-6.0 + 4.0 * s,
+                torso_rz=-2.5 * s,
+            )
+            p.spine_chain(pitch=20.0 + 1.5 * c, yaw=10.0 - 4.0 * s, roll=-5.0 * s, head_stab=0.86)
+            p.arm_l(pitch=-20.0 + 8.0 * s, out=38.0, elbow=42.0 + 4.0 * c)
+            p.arm_r(pitch=42.0 - 6.0 * s, out=30.0, twist=-8.0, elbow=58.0 + 4.0 * (-c))
+            p.leg_l(pitch=26.0 + 1.5 * s, knee=46.0 + 2.0 * s, out=17.0, foot_pitch=-18.0)
+            p.leg_r(pitch=22.0 - 1.5 * s, knee=42.0 - 2.0 * s, out=16.0, foot_pitch=-18.0)
             return
 
         # True athletic forward-leaning sprint (aggressive predator sprint for 2099, portal stride for Spot)
@@ -467,14 +512,14 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         p.leg_l(pitch=l_thigh, knee=l_knee, out=3.5, foot_pitch=l_foot, toe_pitch=22.0 * max(0.0, -l_phase))
         p.leg_r(pitch=r_thigh, knee=r_knee, out=3.5, foot_pitch=r_foot, toe_pitch=22.0 * max(0.0, -r_phase))
 
-        # Active elbow pump (opposite legs!), sharp athletic 90°-112° elbow bend
+        # Active elbow pump close to the ribs (opposite legs!), sharp athletic 90°-112° forward bend
         l_arm = 8.0 + 56.0 * (-s)
         r_arm = 8.0 + 56.0 * s
         l_elb = 90.0 + 22.0 * max(0.0, -s)
         r_elb = 90.0 + 22.0 * max(0.0, s)
-        arm_out = 18.0 if is_2099 else (14.0 if is_spot else 12.0)
-        p.arm_l(pitch=l_arm, out=arm_out, twist=-6.0 * (-s), elbow=l_elb)
-        p.arm_r(pitch=r_arm, out=arm_out, twist=6.0 * s, elbow=r_elb)
+        arm_out = 15.0 if is_2099 else (12.0 if is_spot else 10.0)
+        p.arm_l(pitch=l_arm, out=arm_out, twist=-6.0 * max(0.0, -s), elbow=l_elb)
+        p.arm_r(pitch=r_arm, out=arm_out, twist=-6.0 * max(0.0, s), elbow=r_elb)
 
     elif clip in ("dodge_left", "dodge_right"):
         # side = +1 dodge left (+X), -1 dodge right (-X); crisp crossover lane-step with ±18° bank
@@ -533,7 +578,7 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         if is_goblin:
             # Glider ollie / high-boost hop: boots stay planted squarely on the glider footpads!
             g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
-            crouch = _bump(u, 0.50, 0.45)
+            crouch = math.sin(math.pi * u) ** 1.15
             _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.08 - 0.04 * crouch, torso_rx=8.0 + 4.0 * crouch)
             p.spine_chain(pitch=16.0 + 10.0 * crouch, yaw=8.0 * crouch, head_stab=0.78)
             p.leg_l(pitch=26.0 + 8.0 * crouch, knee=46.0 + 12.0 * crouch, out=17.0, foot_pitch=-16.0)
@@ -541,29 +586,38 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
             p.arm_l(pitch=-18.0 * crouch + 12.0, out=44.0 + 10.0 * crouch, elbow=38.0)
             p.arm_r(pitch=42.0 + 24.0 * crouch, out=34.0, elbow=52.0 - 12.0 * crouch)
             return
-        # Coiled Spider-Man parkour leap: asymmetric front knee tuck (+74° world) & trailing rear leg
-        hip_y = _keyframes(u, [(0.0, -0.20), (0.18, 0.06), (0.48, 0.24), (0.78, 0.15), (1.0, 0.0)])
-        hips_rx = _keyframes(u, [(0.0, 12.0), (0.20, 2.0), (0.50, 8.0), (0.80, 6.0), (1.0, 3.0)])
-        spine_p = _keyframes(u, [(0.0, 20.0), (0.20, 4.0), (0.50, 16.0), (0.80, 10.0), (1.0, 4.0)])
-        # Front knee (left) drives to +74° world thigh (+66° local + 8° Hips rx = +74°!)
-        l_th = _keyframes(u, [(0.0, 38.0), (0.20, -10.0), (0.50, 66.0), (0.82, 46.0), (1.0, 8.0)])
-        l_kn = _keyframes(u, [(0.0, 64.0), (0.20, 14.0), (0.50, 112.0), (0.82, 82.0), (1.0, 14.0)])
-        # Trailing rear leg (right) sweeps back dynamically with bent knee
-        r_th = _keyframes(u, [(0.0, 36.0), (0.20, -14.0), (0.50, -14.0), (0.82, 6.0), (1.0, 6.0)])
-        r_kn = _keyframes(u, [(0.0, 64.0), (0.20, 16.0), (0.50, 72.0), (0.82, 52.0), (1.0, 12.0)])
-        # Dynamic poised arms kept clearly outside mask/face silhouette
-        l_arm_p = _keyframes(u, [(0.0, -32.0), (0.22, 112.0), (0.52, 102.0), (0.85, 32.0), (1.0, 14.0)])
-        l_arm_o = _keyframes(u, [(0.0, 22.0), (0.22, 34.0), (0.52, 44.0), (1.0, 18.0)])
-        r_arm_p = _keyframes(u, [(0.0, -32.0), (0.22, 92.0), (0.52, -20.0), (0.85, 16.0), (1.0, 14.0)])
-        r_arm_o = _keyframes(u, [(0.0, 22.0), (0.22, 38.0), (0.52, 50.0), (1.0, 18.0)])
+        # Perfectly symmetric parabolic Spider-Man leap (0.72 s):
+        # Smooth coiled takeoff (0.0-0.20), balanced mid-air arch around apex (0.20-0.80),
+        # and mirrored cushioned landing reach (0.80-1.0). Every basis satisfies f(u) == f(1-u).
+        parab = 4.0 * u * (1.0 - u)
+        arc = math.sin(math.pi * u)
+        arm_env = arc ** 0.95
+        coil = _bump(u, 0.0, 0.22) + _bump(u, 1.0, 0.22)
+        ext = _bump(u, 0.20, 0.18) + _bump(u, 0.80, 0.18)
         mid = _bump(u, 0.50, 0.36)
+
+        hip_y = -0.08 + 0.34 * parab
+        hips_rx = 8.0 * coil + 2.0 * ext + 6.0 * mid
+        spine_p = 14.0 * coil + 4.0 * ext + 12.0 * mid
+        # Left knee drives high forward (+66° world thigh at apex); right leg trails bent cleanly
+        l_th = 28.0 * coil - 8.0 * ext + 72.0 * mid
+        l_kn = 50.0 * coil + 12.0 * ext + 106.0 * mid
+        r_th = 28.0 * coil - 10.0 * ext - 12.0 * mid
+        r_kn = 50.0 * coil + 14.0 * ext + 68.0 * mid
+        # Monotonic symmetric arm rise/fall kept cleanly wide of the mask silhouette
+        l_arm_p = -20.0 * coil + 76.0 * arm_env
+        l_arm_o = 20.0 + 28.0 * arm_env
+        r_arm_p = -20.0 * coil + 54.0 * arm_env
+        r_arm_o = 20.0 + 34.0 * arm_env
+        foot_p = -6.0 * coil - 26.0 * ext - 32.0 * mid
+
         p.set_pos("Hips", dy=hip_y)
-        p.set_euler("Hips", rx=hips_rx, ry=-10.0 * mid, rz=4.0 * mid)
-        p.spine_chain(pitch=spine_p, yaw=12.0 * mid, head_stab=0.78)
-        p.leg_l(pitch=l_th, knee=l_kn, out=8.0, foot_pitch=-30.0 * mid)
-        p.leg_r(pitch=r_th, knee=r_kn, out=10.0, foot_pitch=-34.0 * mid)
-        p.arm_l(pitch=l_arm_p, out=l_arm_o, elbow=40.0 + 12.0 * mid)
-        p.arm_r(pitch=r_arm_p, out=r_arm_o, elbow=44.0 + 16.0 * mid)
+        p.set_euler("Hips", rx=hips_rx, ry=0.0, rz=0.0)
+        p.spine_chain(pitch=spine_p, yaw=0.0, head_stab=0.80)
+        p.leg_l(pitch=l_th, knee=l_kn, out=7.0, foot_pitch=foot_p)
+        p.leg_r(pitch=r_th, knee=r_kn, out=8.0, foot_pitch=foot_p)
+        p.arm_l(pitch=l_arm_p, out=l_arm_o, elbow=40.0 + 14.0 * arm_env)
+        p.arm_r(pitch=r_arm_p, out=r_arm_o, elbow=42.0 + 18.0 * arm_env)
 
     elif clip == "flip":
         # Full crisp 360° forward athletic tuck/front-flip returning STRICTLY to 0° yaw/roll/pitch!
@@ -797,6 +851,16 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
     elif clip == "counter":
         # Lean-back two-handed web-yank -> whip sling throw
         phase = _keyframes(u, [(0.0, 0.0), (0.34, -1.0), (0.64, 1.0), (1.0, 0.0)], _ease_in_out_cubic)
+        if is_goblin:
+            g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
+            _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.08 - 0.04 * abs(phase), torso_rx=8.0 * phase)
+            p.spine_chain(pitch=18.0 * phase + 10.0, yaw=12.0 * phase, head_stab=0.75)
+            arm_pitch = _keyframes(u, [(0.0, 30.0), (0.32, 118.0), (0.62, -26.0), (1.0, 22.0)])
+            p.arm_l(pitch=arm_pitch, out=26.0, elbow=34.0 if u < 0.5 else 68.0)
+            p.arm_r(pitch=arm_pitch + 8.0, out=26.0, elbow=30.0 if u < 0.5 else 64.0)
+            p.leg_l(pitch=26.0, knee=46.0, out=17.0, foot_pitch=-18.0)
+            p.leg_r(pitch=22.0, knee=42.0, out=17.0, foot_pitch=-18.0)
+            return
         p.set_pos("Hips", dy=-0.10 * abs(phase), dz=0.10 * phase)
         p.set_euler("Hips", rx=18.0 * phase, ry=-12.0 * phase)
         p.spine_chain(pitch=28.0 * phase, yaw=12.0 * phase, head_stab=0.75)
@@ -811,6 +875,15 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         p1 = math.sin(2.0 * math.pi * u)
         p2 = math.sin(4.0 * math.pi * u)
         upper = max(0.0, math.sin(2.0 * math.pi * (u - 0.65)))
+        if is_goblin:
+            g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
+            _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.085, torso_rx=8.0, torso_ry=-14.0 * p1)
+            p.spine_chain(pitch=16.0 - 6.0 * upper, yaw=28.0 * p1, head_stab=0.80)
+            p.arm_l(pitch=72.0 + 34.0 * (-p1) + 22.0 * upper, out=22.0, elbow=18.0 + 76.0 * max(0.0, p1))
+            p.arm_r(pitch=72.0 + 34.0 * p1 + 14.0 * upper, out=22.0, elbow=18.0 + 76.0 * max(0.0, -p1))
+            p.leg_l(pitch=26.0, knee=46.0, out=17.0, foot_pitch=-18.0)
+            p.leg_r(pitch=22.0, knee=42.0, out=17.0, foot_pitch=-18.0)
+            return
         p.set_pos("Hips", dx=0.025 * p1, dy=-0.06 + 0.025 * upper, dz=0.04 + 0.02 * abs(p2))
         p.set_euler("Hips", rx=12.0, ry=-26.0 * p1, rz=4.0 * p1)
         p.spine_chain(pitch=18.0 - 8.0 * upper, yaw=34.0 * p1, head_stab=0.80)
@@ -827,6 +900,15 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         # Side stagger, arm windmill, quick athletic recovery
         env = math.sin(math.pi * u) ** 0.75
         wm = math.sin(4.0 * math.pi * u) * env
+        if is_goblin:
+            g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
+            _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.085, torso_rx=-10.0 * env)
+            p.spine_chain(pitch=-12.0 * env, yaw=-14.0 * env, roll=-10.0 * env, head_stab=0.35)
+            p.arm_l(pitch=60.0 * env + 38.0 * wm, out=52.0 * env + 22.0, elbow=32.0)
+            p.arm_r(pitch=46.0 * env - 42.0 * wm, out=56.0 * env + 22.0, elbow=28.0)
+            p.leg_l(pitch=26.0, knee=46.0, out=17.0, foot_pitch=-18.0)
+            p.leg_r(pitch=22.0, knee=42.0, out=17.0, foot_pitch=-18.0)
+            return
         p.set_pos("Hips", dx=-0.10 * env, dy=-0.08 * env, dz=-0.08 * env)
         p.set_euler("Hips", rx=-16.0 * env, ry=24.0 * env, rz=20.0 * env)
         p.spine_chain(pitch=-12.0 * env, yaw=-18.0 * env, roll=-14.0 * env, head_stab=0.35)
@@ -839,6 +921,15 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         # Dramatic knockback arc & tumble to ground
         t = _ease_out_cubic(u)
         arc = math.sin(math.pi * min(u * 1.35, 1.0))
+        if is_goblin:
+            g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
+            _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.085 - 0.08 * t, torso_rx=-20.0 * t)
+            p.spine_chain(pitch=-18.0 * arc - 14.0 * t, head_stab=0.15)
+            p.arm_l(pitch=92.0 * arc + 24.0 * t, out=52.0 * t + 22.0, elbow=42.0)
+            p.arm_r(pitch=72.0 * arc + 38.0 * t, out=42.0 * t + 22.0, elbow=56.0)
+            p.leg_l(pitch=26.0 + 10.0 * t, knee=46.0 + 16.0 * t, out=17.0, foot_pitch=-18.0)
+            p.leg_r(pitch=22.0 + 8.0 * t, knee=42.0 + 14.0 * t, out=17.0, foot_pitch=-18.0)
+            return
         p.set_pos("Hips", dy=0.14 * arc - 0.56 * t, dz=-0.28 * t)
         p.set_euler("Hips", rx=-92.0 * t, ry=18.0 * t, rz=22.0 * arc)
         p.spine_chain(pitch=-18.0 * arc + 10.0 * t, head_stab=0.15)
@@ -851,6 +942,15 @@ def _eval_clip(clip: str, u: float, p: PoseBuilder, prof: dict[str, Any]) -> Non
         # Swinging drop-in three-point superhero landing -> rise to heroic stance
         drop = _keyframes(u, [(0.0, 0.34), (0.34, -0.36), (0.58, -0.30), (1.0, 0.0)], _ease_out_cubic)
         crouch = _keyframes(u, [(0.0, 0.35), (0.34, 1.0), (0.56, 0.92), (1.0, 0.0)], _ease_cos)
+        if is_goblin:
+            g_pos, g_rx, g_ry, g_rz = _goblin_glider_pose(clip, u, prof)
+            _apply_goblin_hips_lock(p, prof, g_pos, g_rx, g_ry, g_rz, crouch_dy=-0.08 - 0.14 * crouch, torso_rx=10.0 * crouch)
+            p.spine_chain(pitch=18.0 + 18.0 * crouch, yaw=8.0 * crouch, head_stab=0.80)
+            p.arm_r(pitch=42.0 + 30.0 * crouch, out=28.0, elbow=44.0)
+            p.arm_l(pitch=-24.0 * crouch + 16.0, out=42.0, elbow=40.0)
+            p.leg_l(pitch=26.0 + 16.0 * crouch, knee=46.0 + 26.0 * crouch, out=18.0, foot_pitch=-18.0)
+            p.leg_r(pitch=22.0 + 14.0 * crouch, knee=42.0 + 24.0 * crouch, out=18.0, foot_pitch=-18.0)
+            return
         p.set_pos("Hips", dy=drop, dz=0.06 * crouch)
         p.set_euler("Hips", rx=22.0 * crouch, ry=-12.0 * crouch)
         p.spine_chain(pitch=38.0 * crouch, yaw=14.0 * crouch, head_stab=0.80)

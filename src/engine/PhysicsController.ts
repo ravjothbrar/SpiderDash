@@ -33,12 +33,12 @@ export const PLAYER_HALF_DEPTH = 0.42;
 /** Slide duration (seconds). */
 export const SLIDE_DURATION = 0.55;
 
-/** Jump & vertical physics tuning. */
-export const JUMP_VELOCITY = 13.8;
-export const RAMP_LAUNCH_VELOCITY = 16.6;
-export const GRAVITY = -48;
+/** Jump & vertical physics tuning (completely symmetric parabolic arc: ~2.74m peak, ~0.74s airtime). */
+export const JUMP_VELOCITY = 14.8;
+export const RAMP_LAUNCH_VELOCITY = 17.2;
+export const GRAVITY = -40;
 export const FAST_FALL_ACCEL = -58;
-export const SHORT_HOP_GRAVITY_MULT = 1.35;
+export const SHORT_HOP_GRAVITY_MULT = 1.0;
 
 /** Forgiveness windows. */
 export const COYOTE_TIME = 0.1;
@@ -62,6 +62,7 @@ export const SMASH_TURRET_SCORE = 400;
 export const VIAL_BASE_SCORE = 50;
 export const VIAL_CLUSTER_SCORE = 200;
 export const ISO8_BASE_SCORE = 300;
+export const ISO_VIAL_BASE_SCORE = 350;
 
 /** Web-Swing altitude & arc constants. */
 export const SWING_BASE_ALTITUDE = 4.6;
@@ -251,7 +252,6 @@ export class PhysicsController {
   private readonly triggeredPortalSegmentIds = new Set<number>();
   private readonly prevObstacleZ = new Map<number, number>();
   private lastRampSlope = 0;
-  private lastEnvironmentStyle: 'rooftop' | 'indoor_tunnel' = 'rooftop';
 
   constructor(initialDimension: DimensionId = 'brooklyn_sunset') {
     this.state = this.createInitialState(initialDimension);
@@ -308,7 +308,6 @@ export class PhysicsController {
     this.triggeredPortalSegmentIds.clear();
     this.prevObstacleZ.clear();
     this.lastRampSlope = 0;
-    this.lastEnvironmentStyle = 'rooftop';
   }
 
   public getState(): PhysicsState {
@@ -338,8 +337,8 @@ export class PhysicsController {
     }
     const prev = this.state.runMode;
     this.state.runMode = mode;
-    this.state.modeEntryTimer = 2.4;
-    this.state.modeEntryDuration = 2.4;
+    this.state.modeEntryTimer = 2.2;
+    this.state.modeEntryDuration = 2.2;
     if (mode !== 'web_swing') {
       this.state.isSwinging = false;
       this.state.swingAutoReleaseLock = false;
@@ -530,35 +529,68 @@ export class PhysicsController {
       s.coyoteTimer = Math.max(0, s.coyoteTimer - dt);
     }
 
-    // 2. Determine forward speed with swing/stumble/mode/ease-in modifiers.
+    // 2. Determine forward speed with subtle swing/stumble/mode/ease-in modifiers
+    //    and smooth exponential damping so speed never spikes sharply in a single frame.
     let speedMult = 1.0;
     if (s.stumbleDipTimer > 0) {
-      speedMult *= 0.78;
+      speedMult *= 0.88;
     }
     if (s.runMode === 'web_swing') {
-      if (s.isSwinging) {
-        speedMult *= 1.18;
-      }
       if (s.swingBoostTimer > 0) {
-        speedMult *= 1.22;
+        speedMult *= 1.06;
+      } else if (s.isSwinging) {
+        speedMult *= 1.05;
       }
     } else if (s.runMode === 'free_fall') {
-      speedMult *= 0.85;
+      speedMult *= 0.92;
     } else if (s.runMode === 'wall_crawl') {
-      speedMult *= 0.96;
+      speedMult *= 0.95;
     }
     const modeEntryFactor =
       s.modeEntryTimer > 0
-        ? 0.65 + 0.35 * (1 - s.modeEntryTimer / Math.max(0.01, s.modeEntryDuration))
+        ? 0.9 + 0.1 * (1 - s.modeEntryTimer / Math.max(0.01, s.modeEntryDuration))
         : 1.0;
-    s.speed = input.targetSpeed * speedMult * modeEntryFactor;
+    const desiredSpeed = input.targetSpeed * speedMult * modeEntryFactor;
+    s.speed += (desiredSpeed - s.speed) * Math.min(1, dt * 2.0);
 
-    // 3. Handle lane switches (cancels slide immediately unless directly under a slide beam).
+    // 3. Honor single-lane shut-offs (`openLanes`) and handle lane switches.
+    const currSeg = this.sampleSurface(s.distance, input.segments).segment;
+    const upcomingSeg = this.sampleSurface(s.distance + 1.5, input.segments).segment;
+    const activeOpenLanes =
+      currSeg?.openLanes && currSeg.openLanes.length > 0
+        ? currSeg.openLanes
+        : upcomingSeg?.openLanes && upcomingSeg.openLanes.length === 1
+          ? upcomingSeg.openLanes
+          : undefined;
+
+    if (activeOpenLanes && activeOpenLanes.length > 0 && !activeOpenLanes.includes(s.targetLane)) {
+      let bestLane = activeOpenLanes[0];
+      let bestDist = Math.abs(bestLane - s.targetLane);
+      for (let i = 1; i < activeOpenLanes.length; i++) {
+        const d = Math.abs(activeOpenLanes[i] - s.targetLane);
+        if (d < bestDist) {
+          bestDist = d;
+          bestLane = activeOpenLanes[i];
+        }
+      }
+      s.prevLaneX = s.x;
+      s.targetLane = bestLane;
+      s.lane = bestLane;
+      s.laneSwitchTimer = 0;
+      s.isSwitchingLane = true;
+      if (s.isSliding && !this.hasOverheadBeamDirectlyAt(s.distance, laneToX(bestLane), input.obstacles)) {
+        s.isSliding = false;
+        s.slideTimer = 0;
+        s.height = PLAYER_HEIGHT;
+      }
+    }
+
     const requestedDir: -1 | 0 | 1 =
       input.left && !input.right ? -1 : input.right && !input.left ? 1 : 0;
     if (requestedDir !== 0) {
       const nextLane = clampLane(s.targetLane + requestedDir);
-      if (nextLane !== s.targetLane) {
+      const allowedByOpenLanes = !activeOpenLanes || activeOpenLanes.includes(nextLane);
+      if (nextLane !== s.targetLane && allowedByOpenLanes) {
         s.prevLaneX = s.x;
         s.targetLane = nextLane;
         s.lane = nextLane;
@@ -911,17 +943,6 @@ export class PhysicsController {
       }
 
       const desiredMode = input.modeOverride ?? seg.mode;
-      const envStyle: 'rooftop' | 'indoor_tunnel' = seg.environmentStyle ?? 'rooftop';
-      const enteringTunnel =
-        desiredMode === 'rooftop' &&
-        prevMode === 'rooftop' &&
-        this.lastEnvironmentStyle !== 'indoor_tunnel' &&
-        envStyle === 'indoor_tunnel';
-      this.lastEnvironmentStyle = envStyle;
-      if (enteringTunnel) {
-        s.modeEntryTimer = 2.4;
-        s.modeEntryDuration = 2.4;
-      }
 
       if (desiredMode !== prevMode) {
         if (prevMode === 'wall_crawl' && desiredMode === 'rooftop') {
@@ -1071,8 +1092,12 @@ export class PhysicsController {
       const dx = px - s.x;
       const dy = p.y - playerCenterY;
 
-      // Magnet pulls vials and ISO-8 crystals toward player before collection.
-      const isMagnetTarget = p.kind === 'vial' || p.kind === 'vial_cluster' || p.kind === 'iso8';
+      // Magnet pulls vials, ISO-8 crystals, and Purple ISO-Vials toward player before collection.
+      const isMagnetTarget =
+        p.kind === 'vial' ||
+        p.kind === 'vial_cluster' ||
+        p.kind === 'iso8' ||
+        p.kind === 'iso_vial';
       if (isMagnetTarget && magnetRadius > 0 && dz > -1.5 && dz < magnetRadius + 2.5) {
         const dist3 = Math.hypot(dx, dy, dz);
         if (dist3 <= magnetRadius) {
@@ -1146,6 +1171,19 @@ export class PhysicsController {
           value: p.value,
           scoreDelta: ISO8_BASE_SCORE * Math.max(1, p.value),
           pickupKind: p.kind,
+        });
+        break;
+      case 'iso_vial':
+        events.push({
+          type: 'iso8_pickup',
+          x,
+          y: p.y,
+          z: p.z,
+          lane: p.lane,
+          value: 1,
+          comboDelta: 2,
+          scoreDelta: ISO_VIAL_BASE_SCORE,
+          pickupKind: 'iso_vial',
         });
         break;
       case 'golden_ring':
@@ -1239,9 +1277,11 @@ export class PhysicsController {
         const slideKickSmash =
           s.isSliding &&
           (Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red');
+        const isSwingDrone = s.runMode === 'web_swing' && obs.kind === 'drone_hover';
         const aerialJumpSmash =
-          s.isAirborne &&
-          s.vy > -1.5 &&
+          (isSwingDrone
+            ? s.isSwinging || s.vy > -2.5
+            : s.isAirborne && s.vy > -1.5) &&
           (Boolean(obs.isAerialTarget) || obs.kind === 'drone_hover');
 
         if (gauntletSmash || attackSmash || slideKickSmash || aerialJumpSmash) {
@@ -1286,6 +1326,7 @@ export class PhysicsController {
         }
 
         // Distinguish shallow side-clip (stumble!) vs full frontal hit (KO!).
+        // During web_swing, glancing hits on hover drones trigger a forgiving stumble first.
         const xOverlapAmount = Math.min(playerMaxX, obsMaxX) - Math.max(playerMinX, obsMinX);
         const minSpan = Math.min(PLAYER_HALF_WIDTH * 2, halfW * 2);
         const sideClipThreshold = obs.kind === 'portal_hazard' ? 0.72 : 0.55;
@@ -1294,7 +1335,7 @@ export class PhysicsController {
 
         obs.hit = true;
 
-        if (isSideClip && s.stumbleTimer <= 0) {
+        if ((isSideClip || isSwingDrone) && s.stumbleTimer <= 0) {
           s.stumbleTimer = STUMBLE_WINDOW_SEC;
           s.stumbleDipTimer = STUMBLE_DIP_DURATION;
           s.internalInvulnTimer = STUMBLE_INVULN_DURATION;

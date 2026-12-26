@@ -29,6 +29,8 @@ export interface GameHostAdapter {
   getSave(): SaveData;
   updateSave(save: SaveData): void;
   setMenuView?: (view: 'menu' | 'story_map' | 'hangar') => void;
+  startTutorial?(): void;
+  skipTutorial?(): void;
   dispose(): void;
 }
 
@@ -63,8 +65,8 @@ export function subscribeGameHost(listener: HostListener): () => void {
 
 /** Builds a clean default `HudSnapshot` from persistent `SaveData`. */
 export function createInitialHudSnapshot(save: SaveData): HudSnapshot {
-  const leadId: CharacterId = save.activeSquad[0] ?? 'miles_morales';
-  const squadMult = getSquadMultiplier(save);
+  const activeId: CharacterId = save.activeSquad[0] ?? 'miles_morales';
+  const charMult = getSquadMultiplier(save);
   const issue = getIssueDef(1);
   return {
     screen: 'menu',
@@ -82,20 +84,22 @@ export function createInitialHudSnapshot(save: SaveData): HudSnapshot {
     combo: 0,
     maxCombo: 0,
     comboTimer: 0,
-    baseMultiplier: getCharacterMultiplier(save, leadId),
-    squadMultiplier: squadMult,
-    totalMultiplier: squadMult,
-    activeCharacterId: leadId,
-    squad: save.activeSquad.map((id, idx) => ({
-      id,
-      level: save.characterLevels[id] ?? 1,
-      hp: 100,
-      maxHp: 100,
-      isKo: false,
-      isActive: idx === 0,
-      perkLabel: '',
-      multiplier: getCharacterMultiplier(save, id),
-    })),
+    baseMultiplier: getCharacterMultiplier(save, activeId),
+    squadMultiplier: charMult,
+    totalMultiplier: charMult,
+    activeCharacterId: activeId,
+    squad: [
+      {
+        id: activeId,
+        level: save.characterLevels[activeId] ?? 1,
+        hp: 100,
+        maxHp: 100,
+        isKo: false,
+        isActive: true,
+        perkLabel: '',
+        multiplier: getCharacterMultiplier(save, activeId),
+      },
+    ],
     hp: 100,
     maxHp: 100,
     invulnerable: false,
@@ -120,7 +124,7 @@ export function createInitialHudSnapshot(save: SaveData): HudSnapshot {
 
 /**
  * Lightweight standalone adapter used only when no `SpiderDashGame` host is
- * registered yet. Keeps menus, Story Map, Hangar, and Settings fully stateful.
+ * registered yet. Keeps menus, Story Map, Characters, and Settings fully stateful.
  */
 export function createStandaloneGameHost(): GameHostAdapter {
   let save = loadSave();
@@ -216,11 +220,60 @@ export function createStandaloneGameHost(): GameHostAdapter {
     updateSave(nextSave: SaveData) {
       save = nextSave;
       saveSave(save);
+      const activeId: CharacterId = save.activeSquad[0] ?? 'miles_morales';
+      const charMult = getSquadMultiplier(save);
       snapshot = {
         ...snapshot,
-        squadMultiplier: getSquadMultiplier(save),
-        totalMultiplier: getSquadMultiplier(save),
+        activeCharacterId: activeId,
+        baseMultiplier: getCharacterMultiplier(save, activeId),
+        squadMultiplier: charMult,
+        totalMultiplier: charMult,
+        squad: [
+          {
+            id: activeId,
+            level: save.characterLevels[activeId] ?? 1,
+            hp: 100,
+            maxHp: 100,
+            isKo: false,
+            isActive: true,
+            perkLabel: '',
+            multiplier: getCharacterMultiplier(save, activeId),
+          },
+        ],
+        canTagSwap: false,
         audioMuted: save.settings.muted,
+      };
+      emit();
+    },
+    startTutorial() {
+      const issue = getIssueDef(1);
+      snapshot = {
+        ...createInitialHudSnapshot(save),
+        screen: 'playing',
+        issueNumber: issue.number,
+        issueTitle: issue.title,
+        dimension: issue.dimension,
+        targetDistance: issue.targetDistance,
+        bestScore: save.bestScores[issue.number] ?? 0,
+        isoCharge: 0,
+        isoChargeMax: 3,
+        tutorialStep: {
+          index: 1,
+          total: 5,
+          title: 'SWITCH LANES',
+          desktopHint: 'Press A / D or ← / → to dodge',
+          mobileHint: 'Swipe Left or Right to dodge',
+          action: 'dodge',
+        },
+      };
+      emit();
+    },
+    skipTutorial() {
+      save = { ...save, tutorialCompleted: true, updatedAt: Date.now() };
+      saveSave(save);
+      snapshot = {
+        ...snapshot,
+        tutorialStep: null,
       };
       emit();
     },

@@ -14,7 +14,8 @@ export type BurstKind =
   | 'ring_burst'
   | 'dust_land'
   | 'slide_sparks'
-  | 'enemy_knockback';
+  | 'enemy_knockback'
+  | 'iso_overdrive';
 
 /** Parameters updating the active character-themed web/energy tether. */
 export interface TetherUpdateOptions {
@@ -140,7 +141,12 @@ export class VfxManager {
   private readonly webGlowMat: THREE.MeshBasicMaterial;
   private readonly gliderLeftMesh: THREE.Mesh;
   private readonly gliderRightMesh: THREE.Mesh;
+  private readonly gliderLeftCoreMesh: THREE.Mesh;
+  private readonly gliderRightCoreMesh: THREE.Mesh;
   private readonly gliderMat: THREE.MeshBasicMaterial;
+  private readonly gliderCoreMat: THREE.MeshBasicMaterial;
+  private gliderAnchorZ = 0;
+  private gliderRibbonLen = 3.0;
   private readonly portalRingStart: THREE.Mesh;
   private readonly portalRingEnd: THREE.Mesh;
   private readonly portalRingMat: THREE.MeshBasicMaterial;
@@ -276,17 +282,39 @@ export class VfxManager {
     this.webGlowMesh = new THREE.Mesh(unitCyl, this.webGlowMat);
     this.tetherGroup.add(this.webOutlineMesh, this.webCoreMesh, this.webGlowMesh);
 
-    const ribbonGeo = new THREE.CylinderGeometry(0.09, 0.015, 1, 6, 1);
+    // After rotation.x = +PI/2, local -Y (radiusBottom) sits at nozzle (-Z) and local +Y (radiusTop) trails rearward (+Z).
+    const ribbonGeo = new THREE.CylinderGeometry(0.015, 0.105, 1, 8, 1);
     this.gliderMat = new THREE.MeshBasicMaterial({
       color: '#59ff38',
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.68,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     this.gliderLeftMesh = new THREE.Mesh(ribbonGeo, this.gliderMat);
     this.gliderRightMesh = new THREE.Mesh(ribbonGeo, this.gliderMat);
-    this.tetherGroup.add(this.gliderLeftMesh, this.gliderRightMesh);
+    this.gliderLeftMesh.renderOrder = 6;
+    this.gliderRightMesh.renderOrder = 6;
+
+    const gliderCoreGeo = new THREE.CylinderGeometry(0.008, 0.052, 1, 8, 1);
+    this.gliderCoreMat = new THREE.MeshBasicMaterial({
+      color: '#d9ff9e',
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.gliderLeftCoreMesh = new THREE.Mesh(gliderCoreGeo, this.gliderCoreMat);
+    this.gliderRightCoreMesh = new THREE.Mesh(gliderCoreGeo, this.gliderCoreMat);
+    this.gliderLeftCoreMesh.renderOrder = 7;
+    this.gliderRightCoreMesh.renderOrder = 7;
+
+    this.tetherGroup.add(
+      this.gliderLeftMesh,
+      this.gliderRightMesh,
+      this.gliderLeftCoreMesh,
+      this.gliderRightCoreMesh,
+    );
 
     const pRingGeo = new THREE.TorusGeometry(0.55, 0.08, 8, 24);
     this.portalRingMat = new THREE.MeshBasicMaterial({
@@ -359,18 +387,51 @@ export class VfxManager {
     this.webGlowMesh.visible = isLaser;
     this.gliderLeftMesh.visible = isGlider;
     this.gliderRightMesh.visible = isGlider;
+    this.gliderLeftCoreMesh.visible = isGlider;
+    this.gliderRightCoreMesh.visible = isGlider;
     this.portalRingStart.visible = isPortal;
     this.portalRingEnd.visible = isPortal;
 
     if (isGlider) {
-      const ribbonLen = Math.min(6.5, len);
+      const ribbonLen = Math.min(7.2, Math.max(0.8, len));
+      const coreLen = ribbonLen * 0.58;
+      const nozzleOffsetZ = 0.22;
+      const nozzleOffsetY = -0.03;
+      const wingHalfSpanX = 0.42;
+
+      this.gliderAnchorZ = this.vStart.z + nozzleOffsetZ;
+      this.gliderRibbonLen = ribbonLen;
       this.gliderMat.color.set(opts.color ?? '#59ff38');
-      this.gliderLeftMesh.position.set(this.vStart.x - 0.55, this.vStart.y - 0.05, this.vStart.z + ribbonLen * 0.45);
-      this.gliderRightMesh.position.set(this.vStart.x + 0.55, this.vStart.y - 0.05, this.vStart.z + ribbonLen * 0.45);
+
+      this.gliderLeftMesh.position.set(
+        this.vStart.x - wingHalfSpanX,
+        this.vStart.y + nozzleOffsetY,
+        this.gliderAnchorZ + ribbonLen * 0.5,
+      );
+      this.gliderRightMesh.position.set(
+        this.vStart.x + wingHalfSpanX,
+        this.vStart.y + nozzleOffsetY,
+        this.gliderAnchorZ + ribbonLen * 0.5,
+      );
       this.gliderLeftMesh.rotation.set(Math.PI * 0.5, 0, 0);
       this.gliderRightMesh.rotation.set(Math.PI * 0.5, 0, 0);
       this.gliderLeftMesh.scale.set(1, ribbonLen, 1);
       this.gliderRightMesh.scale.set(1, ribbonLen, 1);
+
+      this.gliderLeftCoreMesh.position.set(
+        this.vStart.x - wingHalfSpanX,
+        this.vStart.y + nozzleOffsetY,
+        this.gliderAnchorZ + coreLen * 0.5,
+      );
+      this.gliderRightCoreMesh.position.set(
+        this.vStart.x + wingHalfSpanX,
+        this.vStart.y + nozzleOffsetY,
+        this.gliderAnchorZ + coreLen * 0.5,
+      );
+      this.gliderLeftCoreMesh.rotation.set(Math.PI * 0.5, 0, 0);
+      this.gliderRightCoreMesh.rotation.set(Math.PI * 0.5, 0, 0);
+      this.gliderLeftCoreMesh.scale.set(1, coreLen, 1);
+      this.gliderRightCoreMesh.scale.set(1, coreLen, 1);
       return;
     }
 
@@ -465,6 +526,13 @@ export class VfxManager {
         this.spawnSparks(position, 6, '#ff3344', 11.5, 0.28);
         this.spawnSparks(position, 5, '#ffffff', 9.0, 0.22);
         this.emitShockwave(position, '#ffdf38', 2.8, 0.24);
+        break;
+      case 'iso_overdrive':
+        this.spawnSparks(position, count ?? 20, colorOverride ?? '#d45aff', 11.5, 0.52);
+        this.spawnSparks(position, 10, '#ffffff', 9.2, 0.34);
+        this.spawnSparks(position, 10, '#ff47d1', 10.2, 0.46);
+        this.emitShockwave(position, '#c940ff', 4.6, 0.44);
+        this.emitShockwave(position, '#ffffff', 3.1, 0.28);
         break;
     }
   }
@@ -714,6 +782,27 @@ export class VfxManager {
       this.portalRingStart.rotation.z += safeDt * 6.0;
       this.portalRingEnd.rotation.z -= safeDt * 6.0;
     }
+
+    if (this.tetherGroup.visible && this.gliderLeftMesh.visible) {
+      const pulseLen = 0.94 + Math.sin(elapsedSec * 38.0) * 0.07 + Math.sin(elapsedSec * 67.0) * 0.04;
+      const pulseRad = 0.94 + Math.sin(elapsedSec * 44.0) * 0.09;
+      const outerLen = this.gliderRibbonLen * pulseLen;
+      const coreLen = outerLen * 0.58;
+
+      this.gliderLeftMesh.scale.set(pulseRad, outerLen, pulseRad);
+      this.gliderRightMesh.scale.set(pulseRad, outerLen, pulseRad);
+      this.gliderLeftMesh.position.z = this.gliderAnchorZ + outerLen * 0.5;
+      this.gliderRightMesh.position.z = this.gliderAnchorZ + outerLen * 0.5;
+
+      const coreRad = 0.92 + Math.sin(elapsedSec * 52.0) * 0.1;
+      this.gliderLeftCoreMesh.scale.set(coreRad, coreLen, coreRad);
+      this.gliderRightCoreMesh.scale.set(coreRad, coreLen, coreRad);
+      this.gliderLeftCoreMesh.position.z = this.gliderAnchorZ + coreLen * 0.5;
+      this.gliderRightCoreMesh.position.z = this.gliderAnchorZ + coreLen * 0.5;
+
+      this.gliderMat.opacity = 0.62 + Math.sin(elapsedSec * 48.0) * 0.11;
+      this.gliderCoreMat.opacity = 0.78 + Math.sin(elapsedSec * 61.0) * 0.14;
+    }
   }
 
   /** Immediately hides all active particles, shockwaves, tethers, and speed lines. */
@@ -759,6 +848,8 @@ export class VfxManager {
     this.webGlowMat.dispose();
     this.gliderLeftMesh.geometry.dispose();
     this.gliderMat.dispose();
+    this.gliderLeftCoreMesh.geometry.dispose();
+    this.gliderCoreMat.dispose();
     this.portalRingStart.geometry.dispose();
     this.portalRingMat.dispose();
   }

@@ -13,6 +13,7 @@ interface SettingsModalProps {
   save: SaveData;
   onUpdateSave: (save: SaveData) => void;
   onApplySettings: (settings: GameSettings) => void;
+  onReplayTutorial?: () => void;
   onClose: () => void;
 }
 
@@ -20,6 +21,7 @@ export function SettingsModal({
   save,
   onUpdateSave,
   onApplySettings,
+  onReplayTutorial,
   onClose,
 }: SettingsModalProps) {
   const [confirmReset, setConfirmReset] = useState(false);
@@ -52,7 +54,7 @@ export function SettingsModal({
 
   return (
     <div className="sd-modal-backdrop" role="dialog" aria-modal="true" aria-label="Settings">
-      <div className="sd-modal-card">
+      <div className="sd-modal-card sd-settings-card">
         <div className="sd-modal-header">
           <h2 className="sd-modal-title">SETTINGS</h2>
           <button
@@ -67,12 +69,10 @@ export function SettingsModal({
 
         {/* Sandbox Unlock-All Toggle */}
         <div className="sd-setting-row sd-setting-sandbox">
-          <div style={{ lineHeight: 1.2 }}>
-            <div className="comic-font" style={{ fontSize: '1.05rem', color: '#111' }}>
-              UNLOCK ALL (SANDBOX MODE)
-            </div>
-            <div style={{ fontSize: '0.76rem', fontWeight: 700, color: '#214d1a' }}>
-              Instantly unlocks all 5 heroes, all 4 playable villains, and all 8 Story Issues.
+          <div>
+            <div className="sd-setting-title">UNLOCK ALL (SANDBOX MODE)</div>
+            <div className="sd-setting-desc" style={{ color: '#1f4a19' }}>
+              Instantly unlocks all 6 heroes, all 4 playable villains, and all 8 Story Issues.
             </div>
           </div>
           <button
@@ -89,7 +89,7 @@ export function SettingsModal({
         <div className="sd-setting-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <VolumeIcon size={20} muted={s.muted} />
-            <span className="comic-font" style={{ fontSize: '1rem' }}>AUDIO MASTER</span>
+            <span className="sd-setting-title">AUDIO MASTER</span>
           </div>
           <button
             type="button"
@@ -104,10 +104,8 @@ export function SettingsModal({
         {/* Music Volume */}
         <div className="sd-setting-row">
           <div>
-            <div className="comic-font" style={{ fontSize: '0.98rem' }}>MUSIC VOLUME</div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#555' }}>
-              {Math.round(s.musicVolume * 100)}%
-            </div>
+            <div className="sd-setting-title">MUSIC VOLUME</div>
+            <div className="sd-setting-desc">{Math.round(s.musicVolume * 100)}%</div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <input
@@ -134,10 +132,8 @@ export function SettingsModal({
         {/* SFX Volume */}
         <div className="sd-setting-row">
           <div>
-            <div className="comic-font" style={{ fontSize: '0.98rem' }}>SFX VOLUME</div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#555' }}>
-              {Math.round(s.sfxVolume * 100)}%
-            </div>
+            <div className="sd-setting-title">SFX VOLUME</div>
+            <div className="sd-setting-desc">{Math.round(s.sfxVolume * 100)}%</div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <input
@@ -163,8 +159,8 @@ export function SettingsModal({
 
         {/* Graphics Quality */}
         <div className="sd-setting-row">
-          <div className="comic-font" style={{ fontSize: '0.98rem' }}>GRAPHICS QUALITY</div>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div className="sd-setting-title">GRAPHICS QUALITY</div>
+          <div className="sd-setting-btn-group">
             <button
               type="button"
               className={`comic-btn ${s.graphicsQuality === 'high' ? 'comic-btn-yellow' : 'comic-btn-dark'}`}
@@ -194,8 +190,8 @@ export function SettingsModal({
 
         {/* Visual Feel Toggles */}
         <div className="sd-setting-row">
-          <div className="comic-font" style={{ fontSize: '0.95rem' }}>SCREEN SHAKE &amp; POPUPS</div>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div className="sd-setting-title">SCREEN SHAKE &amp; POPUPS</div>
+          <div className="sd-setting-btn-group">
             <button
               type="button"
               className={`comic-btn ${s.screenShake ? 'comic-btn-blue' : 'comic-btn-dark'}`}
@@ -218,10 +214,8 @@ export function SettingsModal({
         {/* Touch Sensitivity */}
         <div className="sd-setting-row">
           <div>
-            <div className="comic-font" style={{ fontSize: '0.95rem' }}>SWIPE SENSITIVITY</div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#555' }}>
-              {s.touchSensitivity.toFixed(1)}×
-            </div>
+            <div className="sd-setting-title">SWIPE SENSITIVITY</div>
+            <div className="sd-setting-desc">{s.touchSensitivity.toFixed(1)}×</div>
           </div>
           <input
             type="range"
@@ -237,11 +231,9 @@ export function SettingsModal({
 
         {/* Mobile PWA Install Row */}
         <div className="sd-setting-row">
-          <div style={{ lineHeight: 1.15 }}>
-            <div className="comic-font" style={{ fontSize: '0.95rem' }}>
-              INSTALL AS MOBILE APP (PWA)
-            </div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#555' }}>
+          <div>
+            <div className="sd-setting-title">INSTALL AS MOBILE APP (PWA)</div>
+            <div className="sd-setting-desc">
               {pwa.isInstalled
                 ? 'Running in standalone app mode with offline cache ready.'
                 : pwa.canPromptInstall
@@ -268,13 +260,34 @@ export function SettingsModal({
           ) : null}
         </div>
 
+        {/* Replay Tutorial Row */}
+        <div className="sd-setting-row" style={{ background: '#e9f4ff' }}>
+          <div>
+            <div className="sd-setting-title" style={{ color: '#0d3f75' }}>
+              REPLAY TUTORIAL
+            </div>
+            <div className="sd-setting-desc" style={{ color: '#214266' }}>
+              Practice lane dodges, jumps, slide-kicks, Purple ISO overdrive, and web-swinging.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="comic-btn comic-btn-blue"
+            style={{ padding: '6px 14px', fontSize: '0.86rem', flexShrink: 0 }}
+            disabled={!onReplayTutorial}
+            onClick={() => onReplayTutorial?.()}
+          >
+            <span>PLAY</span>
+          </button>
+        </div>
+
         {/* Two-Step Reset Save Confirmation */}
         <div className="sd-setting-row" style={{ background: '#ffecef' }}>
-          <div style={{ lineHeight: 1.15 }}>
-            <div className="comic-font" style={{ fontSize: '0.95rem', color: '#a60f20' }}>
+          <div>
+            <div className="sd-setting-title" style={{ color: '#a60f20' }}>
               RESET SAVE DATA
             </div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#6b222c' }}>
+            <div className="sd-setting-desc" style={{ color: '#6b222c' }}>
               Clears unlocked roster, stars, scores, and currency.
             </div>
           </div>
@@ -282,13 +295,13 @@ export function SettingsModal({
             <button
               type="button"
               className="comic-btn comic-btn-red"
-              style={{ padding: '6px 12px', fontSize: '0.84rem' }}
+              style={{ padding: '6px 12px', fontSize: '0.84rem', flexShrink: 0 }}
               onClick={() => setConfirmReset(true)}
             >
               <span>RESET SAVE</span>
             </button>
           ) : (
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
               <button
                 type="button"
                 className="comic-btn comic-btn-red"

@@ -8,6 +8,7 @@ import {
   Iso8Icon,
   PauseIcon,
   PowerUpIcon,
+  PurpleIsoVialIcon,
   SpiderEmblem,
   StarIcon,
   VialIcon,
@@ -145,6 +146,46 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
             </div>
           )}
         </div>
+
+        {/* Purple ISO Overdrive Charge Pill + optional Single-Lane Lock Indicator */}
+        <div className="sd-hud-sub-badges">
+          {(() => {
+            const isoMax = Math.max(1, hud.isoChargeMax ?? 3);
+            const isoVal = Math.max(0, Math.min(isoMax, hud.isoCharge ?? 0));
+            const odSec = Math.max(0, hud.overdriveRemainingSec ?? 0);
+            const isOverdrive = odSec > 0;
+            return (
+              <div
+                className={`sd-iso-charge-pill ${isOverdrive ? 'is-overdrive' : isoVal > 0 ? 'is-charging' : ''}`}
+                aria-label={
+                  isOverdrive
+                    ? `ISO Overdrive ${Math.ceil(odSec)} seconds remaining`
+                    : `ISO Charge ${isoVal} of ${isoMax}`
+                }
+              >
+                <PurpleIsoVialIcon size={17} />
+                {isOverdrive ? (
+                  <span className="sd-iso-charge-text">OVERDRIVE! {Math.ceil(odSec)}s</span>
+                ) : (
+                  <div className="sd-iso-charge-segs" aria-hidden="true">
+                    {Array.from({ length: isoMax }).map((_, i) => (
+                      <span
+                        key={i}
+                        className={`sd-iso-charge-seg ${i < isoVal ? 'is-lit' : ''}`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {hud.activeOpenLanes?.length === 1 && (
+            <div className="sd-lane-lock-chip" aria-label="Single lane section">
+              <span>SINGLE LANE</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Top-Center: Blue Radial Power-Up Timers + Boss HP Bar & Intro Banner */}
@@ -277,31 +318,45 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
         </div>
       </div>
 
-      {/* Bottom-Left: Iconic Yellow COMBO Circle + Tucked Pause Button */}
+      {/* Bottom-Left: Iconic Yellow COMBO Circle + Combo Tag Ribbon + Tucked Pause Button */}
       <div className="sd-hud-bottomleft">
-        <div
-          key={comboPopKey}
-          className={`sd-combo-circle ${hud.combo > 0 ? 'is-pop' : 'is-idle'}`}
-          aria-label={`Combo ${hud.combo}`}
-        >
-          <svg className="sd-combo-ring-svg" viewBox="0 0 100 100">
-            <circle cx="50" cy="50" r={COMBO_RING_RADIUS} fill="none" stroke="rgba(17,17,22,0.18)" strokeWidth="5" />
-            {hud.combo > 0 && (
-              <circle
-                cx="50"
-                cy="50"
-                r={COMBO_RING_RADIUS}
-                fill="none"
-                stroke="#e61e32"
-                strokeWidth="5.5"
-                strokeLinecap="round"
-                strokeDasharray={COMBO_RING_CIRCUMFERENCE}
-                strokeDashoffset={comboRingOffset}
-              />
-            )}
-          </svg>
-          <span className="sd-combo-num">{hud.combo}</span>
-          <span className="sd-combo-label">COMBO</span>
+        <div className="sd-combo-stack">
+          <div
+            key={comboPopKey}
+            className={`sd-combo-circle ${hud.combo > 0 ? 'is-pop' : 'is-idle'}`}
+            aria-label={`Combo ${hud.combo}`}
+          >
+            <svg className="sd-combo-ring-svg" viewBox="0 0 100 100">
+              <circle cx="50" cy="50" r={COMBO_RING_RADIUS} fill="none" stroke="rgba(17,17,22,0.18)" strokeWidth="5" />
+              {hud.combo > 0 && (
+                <circle
+                  cx="50"
+                  cy="50"
+                  r={COMBO_RING_RADIUS}
+                  fill="none"
+                  stroke="#e61e32"
+                  strokeWidth="5.5"
+                  strokeLinecap="round"
+                  strokeDasharray={COMBO_RING_CIRCUMFERENCE}
+                  strokeDashoffset={comboRingOffset}
+                />
+              )}
+            </svg>
+            <span className="sd-combo-num">{hud.combo}</span>
+            <span className="sd-combo-label">COMBO</span>
+          </div>
+
+          {hud.comboTag && (
+            <div
+              key={`${hud.comboTag}-${comboPopKey}`}
+              className={`sd-combo-tag-ribbon ${
+                hud.comboTag.toUpperCase().includes('OVERDRIVE') ? 'is-overdrive' : ''
+              }`}
+              role="status"
+            >
+              <span>{hud.comboTag}</span>
+            </div>
+          )}
         </div>
 
         <button
@@ -331,46 +386,12 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
             {utilityPu && <span className="sd-slot-badge">{Math.ceil(utilityPu.remainingSec)}</span>}
           </div>
         </div>
-
-        <div className="sd-squad-pips" aria-label="Squad members">
-          {hud.squad.map((member) => {
-            const def = getCharacterDef(member.id);
-            const swappable = !member.isActive && !member.isKo && hud.canTagSwap;
-            return (
-              <button
-                key={member.id}
-                type="button"
-                className={[
-                  'sd-squad-pip',
-                  member.isActive ? 'is-active' : '',
-                  member.isKo ? 'is-ko' : '',
-                  swappable ? 'is-swappable' : '',
-                ].join(' ')}
-                disabled={!swappable}
-                onClick={() => onAction('tag_swap')}
-                title={swappable ? `Tag in ${def.shortName} (Q)` : def.name}
-                style={{ borderColor: member.isActive ? def.accentColor : '#111' }}
-              >
-                <CharacterEmblem id={member.id} size={member.isActive ? 40 : 32} />
-                {member.isKo && <span className="sd-squad-pip-tag">KO</span>}
-                {swappable && <span className="sd-squad-pip-tag">SWAP</span>}
-              </button>
-            );
-          })}
-        </div>
       </div>
 
       {/* Portal Warning / Dimension Hop Banner */}
       {(hud.portalWarning || hud.activeDimensionHop) && (
         <div className="sd-portal-banner">
           <span>{hud.activeDimensionHop ? `DIMENSION: ${hud.activeDimensionHop}` : hud.portalWarning}</span>
-        </div>
-      )}
-
-      {/* Tag-In Flash */}
-      {hud.screen === 'tag_in' && (
-        <div className="sd-portal-banner" style={{ background: '#ff3ca6' }}>
-          <span>TAG-IN: {activeChar.name.toUpperCase()}!</span>
         </div>
       )}
 

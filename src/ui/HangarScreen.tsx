@@ -8,10 +8,8 @@ import {
 import {
   getCharacterLevel,
   getCharacterMultiplier,
-  getSquadMultiplier,
   isCharacterUnlocked,
-  MAX_SQUAD_SIZE,
-  setSquad,
+  setActiveCharacter,
   unlockHero,
   upgradeCharacter,
 } from '../data/storage';
@@ -50,6 +48,22 @@ const ANIM_TABS: Array<{ id: PreviewAnimCategory; label: string; villainOnly?: b
   { id: 'boss', label: 'BOSS', villainOnly: true },
 ];
 
+function getAnimTabLabel(tabId: PreviewAnimCategory, fallback: string, isGlider: boolean): string {
+  if (!isGlider) {
+    return fallback;
+  }
+  switch (tabId) {
+    case 'sprint':
+      return 'FLY / CRUISE';
+    case 'jump':
+      return 'BOOST / FLIP';
+    case 'swing':
+      return 'SWOOP';
+    default:
+      return fallback;
+  }
+}
+
 export function HangarScreen({
   save,
   onUpdateSave,
@@ -57,8 +71,11 @@ export function HangarScreen({
   onOpenSettings,
   onPlayNow,
 }: HangarScreenProps) {
-  const [rosterTab, setRosterTab] = useState<'hero' | 'villain'>('hero');
-  const [selectedId, setSelectedId] = useState<CharacterId>(save.activeSquad[0] ?? 'miles_morales');
+  const initialActiveId: CharacterId = save.activeSquad[0] ?? 'miles_morales';
+  const [rosterTab, setRosterTab] = useState<'hero' | 'villain'>(
+    () => getCharacterDef(initialActiveId).team,
+  );
+  const [selectedId, setSelectedId] = useState<CharacterId>(initialActiveId);
   const [animTab, setAnimTab] = useState<PreviewAnimCategory>('idle');
   const [autoRotate, setAutoRotate] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -108,14 +125,17 @@ export function HangarScreen({
     }, 2400);
   };
 
+  const activeId: CharacterId = save.activeSquad[0] ?? 'miles_morales';
+  const activeDef = getCharacterDef(activeId);
+  const activeLevel = getCharacterLevel(save, activeId);
+  const activeMult = getCharacterMultiplier(save, activeId);
   const selectedDef = getCharacterDef(selectedId);
   const selectedUnlocked = isCharacterUnlocked(save, selectedId);
   const selectedLevel = getCharacterLevel(save, selectedId);
   const selectedMult = getCharacterMultiplier(save, selectedId);
+  const isSelectedEquipped = selectedId === activeId;
+  const isGlider = selectedDef.traversalStyle === 'glider';
   const upgradeCost = getCharacterUpgradeCost(selectedId, selectedLevel);
-  const inSquadIndex = save.activeSquad.indexOf(selectedId);
-  const squadMult = getSquadMultiplier(save);
-  const synergyBonus = save.activeSquad.length >= 3 ? 0.35 : save.activeSquad.length === 2 ? 0.15 : 0;
 
   const rosterIds = rosterTab === 'hero' ? HERO_IDS : VILLAIN_IDS;
 
@@ -149,35 +169,13 @@ export function HangarScreen({
     showNotice(`LEVEL ${selectedLevel + 1}!`);
   };
 
-  const handleToggleSquad = () => {
-    if (!selectedUnlocked) {
+  const handleEquipCharacter = () => {
+    if (!selectedUnlocked || isSelectedEquipped) {
       return;
     }
-    if (inSquadIndex >= 0) {
-      if (save.activeSquad.length === 1) {
-        showNotice('Keep at least 1 squad member!');
-        return;
-      }
-      onUpdateSave(setSquad(save, save.activeSquad.filter((id) => id !== selectedId)));
-      showNotice(`Removed ${selectedDef.shortName} from squad.`);
-    } else if (save.activeSquad.length < MAX_SQUAD_SIZE) {
-      onUpdateSave(setSquad(save, [...save.activeSquad, selectedId]));
-      showNotice(`${selectedDef.shortName} joined squad!`);
-    } else {
-      // Replace slot 3 cleanly so players can quickly swap
-      const nextSquad = [...save.activeSquad.slice(0, 2), selectedId];
-      onUpdateSave(setSquad(save, nextSquad));
-      showNotice(`${selectedDef.shortName} assigned to Slot 3!`);
-    }
-  };
-
-  const handleMakeLead = () => {
-    if (!selectedUnlocked) {
-      return;
-    }
-    const rest = save.activeSquad.filter((id) => id !== selectedId);
-    onUpdateSave(setSquad(save, [selectedId, ...rest]));
-    showNotice(`${selectedDef.shortName} is now LEAD!`);
+    const nextSave = setActiveCharacter(save, selectedId);
+    onUpdateSave(nextSave);
+    showNotice('EQUIPPED!');
   };
 
   const perkValue = (selectedDef.perk.value + (selectedLevel - 1) * selectedDef.perk.perLevel).toFixed(2);
@@ -192,7 +190,7 @@ export function HangarScreen({
             <BackIcon size={18} />
             <span>MENU</span>
           </button>
-          <h1 className="sd-page-title">ROSTER &amp; HANGAR</h1>
+          <h1 className="sd-page-title">CHARACTERS</h1>
         </div>
 
         <div className="sd-wallet-group">
@@ -228,7 +226,7 @@ export function HangarScreen({
                 <div style={{ fontSize: '0.68rem', fontWeight: 900, color: selectedDef.team === 'villain' ? '#a60f20' : '#0066cc' }}>
                   {selectedDef.comicTag} • {selectedDef.traversalStyle.replace('_', ' ').toUpperCase()}
                 </div>
-                <div className="comic-font" style={{ fontSize: '1.35rem', lineHeight: 1.02 }}>
+                <div className="sd-crisp-label" style={{ fontSize: '1.18rem', lineHeight: 1.08 }}>
                   {selectedDef.name}
                 </div>
                 <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4c4761' }}>
@@ -277,7 +275,7 @@ export function HangarScreen({
                 className={`sd-anim-pill ${animTab === tab.id ? 'is-active' : ''}`}
                 onClick={() => setAnimTab(tab.id)}
               >
-                <span>{tab.label}</span>
+                <span>{getAnimTabLabel(tab.id, tab.label, isGlider)}</span>
               </button>
             ))}
           </div>
@@ -311,7 +309,7 @@ export function HangarScreen({
               const unlocked = isCharacterUnlocked(save, id);
               const lv = getCharacterLevel(save, id);
               const mult = getCharacterMultiplier(save, id);
-              const squadIdx = save.activeSquad.indexOf(id);
+              const isEquipped = activeId === id;
 
               return (
                 <button
@@ -324,19 +322,17 @@ export function HangarScreen({
                   ].join(' ')}
                   onClick={() => handleSelectCharacter(id)}
                 >
-                  {squadIdx >= 0 && (
-                    <span className="sd-char-card-slot">
-                      {squadIdx === 0 ? 'LEAD' : `#${squadIdx + 1}`}
-                    </span>
+                  {isEquipped && (
+                    <span className="sd-char-card-slot is-equipped">EQUIPPED</span>
                   )}
                   <span className="sd-char-card-lv">
                     {unlocked ? `LV.${lv}` : <LockIcon size={11} />}
                   </span>
                   <CharacterEmblem id={id} size={46} />
-                  <div className="comic-font" style={{ fontSize: '0.86rem', lineHeight: 1.05 }}>
+                  <div className="sd-crisp-label" style={{ fontSize: '0.8rem', lineHeight: 1.12 }}>
                     {def.shortName}
                   </div>
-                  <div style={{ fontSize: '0.7rem', fontWeight: 900, color: '#a60f20' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 900, color: '#a60f20' }}>
                     ×{mult.toFixed(2)}
                   </div>
                 </button>
@@ -350,7 +346,7 @@ export function HangarScreen({
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <CharacterEmblem id={selectedId} size={50} />
                 <div>
-                  <div className="comic-font" style={{ fontSize: '1.35rem', lineHeight: 1 }}>
+                  <div className="sd-crisp-label" style={{ fontSize: '1.2rem', lineHeight: 1.08 }}>
                     {selectedDef.name}
                   </div>
                   <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#4b4661' }}>
@@ -365,23 +361,23 @@ export function HangarScreen({
               )}
             </div>
 
-            <p style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.35, color: '#2b283b' }}>
+            <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.38, color: '#2b283b' }}>
               {selectedDef.bio}
             </p>
 
             <div className="sd-perk-box">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <BoltIcon size={15} />
-                <span className="comic-font" style={{ fontSize: '0.92rem' }}>
+                <span className="sd-crisp-label" style={{ fontSize: '0.86rem' }}>
                   PERK: {selectedDef.perk.label} (+{perkValue})
                 </span>
               </div>
-              <div style={{ fontSize: '0.75rem', color: '#2e3a57', fontWeight: 600 }}>
+              <div style={{ fontSize: '0.78rem', color: '#2e3a57', fontWeight: 600, marginTop: 2 }}>
                 {selectedDef.perk.description}
               </div>
             </div>
 
-            {/* Action Buttons: Unlock vs Upgrade / Squad */}
+            {/* Action Buttons: Unlock vs Equip / Upgrade */}
             {!selectedUnlocked ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {selectedDef.unlock.method === 'vials' && selectedDef.unlock.vialCost !== undefined ? (
@@ -413,6 +409,16 @@ export function HangarScreen({
               </div>
             ) : (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <button
+                  type="button"
+                  className={`comic-btn ${isSelectedEquipped ? 'comic-btn-green' : 'comic-btn-blue'}`}
+                  onClick={handleEquipCharacter}
+                  disabled={isSelectedEquipped}
+                  style={{ flex: '1 1 180px', padding: '9px 14px', fontSize: '0.96rem', opacity: isSelectedEquipped ? 0.96 : undefined, filter: isSelectedEquipped ? 'none' : undefined }}
+                >
+                  <span>{isSelectedEquipped ? '✓ EQUIPPED' : 'SELECT CHARACTER'}</span>
+                </button>
+
                 {selectedLevel < selectedDef.maxLevel ? (
                   <button
                     type="button"
@@ -438,83 +444,44 @@ export function HangarScreen({
                     MAX LEVEL 10!
                   </div>
                 )}
-
-                <button
-                  type="button"
-                  className={`comic-btn ${inSquadIndex >= 0 ? 'comic-btn-dark' : 'comic-btn-blue'}`}
-                  onClick={handleToggleSquad}
-                  style={{ padding: '9px 12px', fontSize: '0.92rem' }}
-                >
-                  <span>{inSquadIndex >= 0 ? 'REMOVE SQUAD' : save.activeSquad.length >= 3 ? 'SWAP SLOT 3' : 'ADD TO SQUAD'}</span>
-                </button>
-
-                {inSquadIndex !== 0 && (
-                  <button
-                    type="button"
-                    className="comic-btn comic-btn-red"
-                    onClick={handleMakeLead}
-                    style={{ padding: '9px 12px', fontSize: '0.92rem' }}
-                  >
-                    <span>SET LEAD</span>
-                  </button>
-                )}
               </div>
             )}
           </div>
         </section>
       </div>
 
-      {/* Bottom 3-Spider Squad Strip */}
-      <footer className="sd-squad-strip">
-        <div className="sd-squad-slots">
-          {[0, 1, 2].map((slotIdx) => {
-            const memberId = save.activeSquad[slotIdx];
-            if (!memberId) {
-              return (
-                <div key={slotIdx} className="sd-squad-slot-card is-empty">
-                  <span className="comic-font" style={{ fontSize: '0.86rem' }}>
-                    SLOT #{slotIdx + 1} • EMPTY
-                  </span>
-                </div>
-              );
-            }
-            const def = getCharacterDef(memberId);
-            const mult = getCharacterMultiplier(save, memberId);
-            return (
-              <button
-                key={memberId}
-                type="button"
-                className="sd-squad-slot-card"
-                onClick={() => {
-                  setRosterTab(def.team);
-                  setSelectedId(memberId);
-                }}
-                style={{ borderColor: slotIdx === 0 ? '#ffd926' : '#111' }}
-              >
-                <CharacterEmblem id={memberId} size={36} />
-                <div style={{ textAlign: 'left', lineHeight: 1.08 }}>
-                  <div className="comic-font" style={{ fontSize: '0.85rem' }}>
-                    {slotIdx === 0 ? 'LEAD • ' : `#${slotIdx + 1} • `}{def.shortName}
-                  </div>
-                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#4f4a66' }}>
-                    {def.perk.label} • ×{mult.toFixed(2)}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="sd-squad-mult-box">
-          <div style={{ textAlign: 'right' }}>
-            <div className="comic-font" style={{ fontSize: '0.78rem', color: '#ffd926' }}>
-              SQUAD MULTIPLIER {synergyBonus > 0 ? `(SYNERGY +${synergyBonus.toFixed(2)})` : ''}
+      {/* Bottom Single-Character Equipped Bar */}
+      <footer className="sd-equipped-bar">
+        <button
+          type="button"
+          className="sd-equipped-summary"
+          onClick={() => {
+            setRosterTab(activeDef.team);
+            setSelectedId(activeId);
+          }}
+        >
+          <CharacterEmblem id={activeId} size={42} />
+          <div style={{ textAlign: 'left', lineHeight: 1.15 }}>
+            <div className="sd-equipped-kicker">
+              EQUIPPED • LV.{activeLevel} • ×{activeMult.toFixed(2)}
             </div>
-            <div className="comic-stroke-text" style={{ fontSize: '1.75rem', color: '#ffffff', lineHeight: 1 }}>
-              ×{squadMult.toFixed(2)}
+            <div className="sd-crisp-label" style={{ fontSize: '0.98rem', color: '#111' }}>
+              {activeDef.name}
+            </div>
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#46415c' }}>
+              PERK: {activeDef.perk.label}
             </div>
           </div>
-        </div>
+        </button>
+
+        <button
+          type="button"
+          className="comic-btn comic-btn-green sd-equipped-play-btn"
+          onClick={onPlayNow}
+        >
+          <PlayIcon size={18} />
+          <span>PLAY AS {activeDef.shortName.toUpperCase()}</span>
+        </button>
       </footer>
     </div>
   );

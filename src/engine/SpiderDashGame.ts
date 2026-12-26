@@ -111,8 +111,11 @@ export class SpiderDashGame implements GameHostAdapter {
   private prevBossSpawnDist = 0;
   private prevAirborne = false;
   private slideSparkAccum = 0.08;
+  private gliderSparkAccum = 0.06;
   private tunnelCamBlend = 0;
   private pendingSnapCamera = false;
+  private prevHeroLoaded = false;
+  private prevOverdriveRemaining = 0;
 
   private rafId: number | null = null;
   private lastRafMs = 0;
@@ -125,6 +128,8 @@ export class SpiderDashGame implements GameHostAdapter {
   // Scratch vectors to avoid per-frame allocations in the hot render loop.
   private readonly tmpHandPos = { x: 0, y: 0, z: 0 };
   private readonly tmpHandThree = new Vector3();
+  private readonly tmpGliderPos = { x: 0, y: 0, z: 0 };
+  private readonly tmpGliderThree = new Vector3();
   private readonly mappedBossObstacles: ObstacleEntity[] = [];
 
   constructor(initialSave?: SaveData) {
@@ -161,7 +166,7 @@ export class SpiderDashGame implements GameHostAdapter {
       },
     });
 
-    this.lastHudSnapshot = this.gameLoop.getHudSnapshot();
+    this.lastHudSnapshot = { ...this.gameLoop.getHudSnapshot(), heroReady: false };
     this.lastScreen = this.lastHudSnapshot.screen;
     this.lastDimension = this.lastHudSnapshot.dimension;
 
@@ -246,7 +251,9 @@ export class SpiderDashGame implements GameHostAdapter {
     this.speedLineBoost = 0;
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
+    this.gliderSparkAccum = 0.06;
     this.tunnelCamBlend = 0;
+    this.prevOverdriveRemaining = 0;
     this.clearBossInstance();
 
     this.preloadSquadAndIssue(issueNumber);
@@ -266,12 +273,56 @@ export class SpiderDashGame implements GameHostAdapter {
     this.speedLineBoost = 0;
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
+    this.gliderSparkAccum = 0.06;
     this.tunnelCamBlend = 0;
+    this.prevOverdriveRemaining = 0;
     this.clearBossInstance();
 
     void this.rigManager.preload([...this.save.activeSquad, 'green_goblin']);
     this.menuView = 'menu';
     this.gameLoop.startUnlimited(dimension);
+    this.syncMusicMode(this.gameLoop.getHudSnapshot());
+    this.syncLoopRunning();
+  }
+
+  startTutorial(): void {
+    this.audio.unlock();
+    this.audio.playUiClick();
+    this.vfx.clear();
+    this.city.clearSegments();
+    this.pendingBossHit = null;
+    this.attackTetherTimer = 0;
+    this.speedLineBoost = 0;
+    this.prevAirborne = false;
+    this.slideSparkAccum = 0.08;
+    this.gliderSparkAccum = 0.06;
+    this.tunnelCamBlend = 0;
+    this.prevOverdriveRemaining = 0;
+    this.clearBossInstance();
+
+    this.preloadSquadAndIssue(1);
+    this.menuView = 'menu';
+    this.gameLoop.startTutorial();
+    this.syncMusicMode(this.gameLoop.getHudSnapshot());
+    this.syncLoopRunning();
+  }
+
+  skipTutorial(): void {
+    this.audio.unlock();
+    this.audio.playUiClick();
+    this.vfx.clear();
+    this.city.clearSegments();
+    this.pendingBossHit = null;
+    this.attackTetherTimer = 0;
+    this.speedLineBoost = 0;
+    this.prevAirborne = false;
+    this.slideSparkAccum = 0.08;
+    this.gliderSparkAccum = 0.06;
+    this.tunnelCamBlend = 0;
+    this.prevOverdriveRemaining = 0;
+    this.clearBossInstance();
+
+    this.gameLoop.skipTutorial();
     this.syncMusicMode(this.gameLoop.getHudSnapshot());
     this.syncLoopRunning();
   }
@@ -301,7 +352,9 @@ export class SpiderDashGame implements GameHostAdapter {
     this.speedLineBoost = 0;
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
+    this.gliderSparkAccum = 0.06;
     this.tunnelCamBlend = 0;
+    this.prevOverdriveRemaining = 0;
     this.menuView = 'menu';
     this.titleYaw = 0;
     this.titlePreviewId = this.save.activeSquad[0] ?? 'miles_morales';
@@ -700,11 +753,25 @@ export class SpiderDashGame implements GameHostAdapter {
   }
 
   private handleHudUpdate(snapshot: HudSnapshot): void {
-    this.lastHudSnapshot = snapshot;
-    this.syncMusicMode(snapshot);
+    const heroReady = Boolean(this.heroInstance?.isLoaded);
+    this.prevHeroLoaded = heroReady;
+    const enriched: HudSnapshot = { ...snapshot, heroReady };
+    this.lastHudSnapshot = enriched;
+    this.syncMusicMode(enriched);
+
+    const nextOverdrive = enriched.overdriveRemainingSec ?? 0;
+    if (this.prevOverdriveRemaining <= 0 && nextOverdrive > 0) {
+      const phys = this.gameLoop.getPhysicsState();
+      this.audio.playPowerUp();
+      this.vfx.emitBurst('iso_overdrive', { x: phys.x, y: phys.y + 1.1, z: 0 }, 24, '#c084ff');
+      this.vfx.emitShockwave({ x: phys.x, y: phys.y + 1.1, z: 0 }, '#ffd43b', 4.2, 0.5);
+      this.speedLineBoost = Math.max(this.speedLineBoost, 1.0);
+      this.renderer?.addShake(0.32, 0.28);
+    }
+    this.prevOverdriveRemaining = nextOverdrive;
 
     for (const cb of this.hudListeners) {
-      cb(snapshot);
+      cb(enriched);
     }
   }
 
@@ -740,7 +807,7 @@ export class SpiderDashGame implements GameHostAdapter {
       this.menuView = 'hangar';
     } else if (next === 'story_map') {
       this.menuView = 'story_map';
-    } else if (next === 'menu') {
+    } else if (next === 'menu' || isGameplayScreen(next)) {
       this.menuView = 'menu';
     }
 
@@ -778,14 +845,24 @@ export class SpiderDashGame implements GameHostAdapter {
       z: -(evt.z - phys.distance),
     };
 
+    const activeDefForEvt = getCharacterDef(this.lastHudSnapshot.activeCharacterId);
+    const isGliderEvt = activeDefForEvt.traversalStyle === 'glider';
+
     switch (evt.type) {
       case 'jump':
         this.audio.playJump(false);
-        this.vfx.emitBurst('dust_land', { x: evt.x, y: evt.y + 0.1, z: scenePos.z }, 5);
+        if (isGliderEvt) {
+          this.vfx.emitBurst('vial_sparkle', { x: evt.x, y: evt.y + 0.35, z: scenePos.z + 0.32 }, 5, '#59ff38');
+        } else {
+          this.vfx.emitBurst('dust_land', { x: evt.x, y: evt.y + 0.1, z: scenePos.z }, 5);
+        }
         break;
       case 'flip':
         this.audio.playJump(true);
         this.speedLineBoost = Math.max(this.speedLineBoost, 0.35);
+        if (isGliderEvt) {
+          this.vfx.emitBurst('vial_sparkle', { x: evt.x, y: evt.y + 0.4, z: scenePos.z + 0.35 }, 6, '#b8ff52');
+        }
         break;
       case 'fast_fall':
         this.audio.playFastFall();
@@ -800,10 +877,17 @@ export class SpiderDashGame implements GameHostAdapter {
       case 'air_dodge_left':
       case 'air_dodge_right':
         this.audio.playDodge();
+        if (isGliderEvt) {
+          this.vfx.emitBurst('vial_sparkle', { x: evt.x, y: evt.y + 0.4, z: scenePos.z + 0.3 }, 4, '#59ff38');
+        }
         break;
       case 'attack':
         this.audio.playThwip();
         this.attackTetherTimer = 0.28;
+        if (isGliderEvt) {
+          this.vfx.emitBurst('vial_sparkle', { x: evt.x, y: evt.y + 0.9, z: scenePos.z - 0.9 }, 8, '#b8ff52');
+          this.vfx.emitShockwave({ x: evt.x, y: evt.y + 0.9, z: scenePos.z - 0.7 }, '#59ff38', 1.85, 0.24);
+        }
         break;
       case 'vial_pickup':
         this.audio.playVialPickup(this.lastHudSnapshot.combo);
@@ -878,7 +962,7 @@ export class SpiderDashGame implements GameHostAdapter {
         this.audio.playThwip();
         const activeDef = getCharacterDef(this.lastHudSnapshot.activeCharacterId);
         this.vfx.emitSwingAnchorPulse(
-          { x: evt.x, y: Math.max(phys.swingAnchorY, evt.y + 6), z: -7.5 },
+          { x: evt.x - 1.35, y: Math.max(phys.swingAnchorY, evt.y + 8.6), z: -12.8 },
           this.getTetherColor(activeDef.traversalStyle, activeDef.webColor),
         );
         break;
@@ -1026,6 +1110,7 @@ export class SpiderDashGame implements GameHostAdapter {
       if (onMenu) {
         this.prevAirborne = false;
         this.slideSparkAccum = 0.08;
+        this.gliderSparkAccum = 0.06;
         this.titleYaw += dt * TITLE_TURNTABLE_RAD_PER_SEC;
         hero.root.position.set(0, 0, 0);
         hero.root.rotation.set(0, this.titleYaw, 0);
@@ -1038,12 +1123,20 @@ export class SpiderDashGame implements GameHostAdapter {
       } else {
         const px = phys.x;
         const py = phys.y;
+        const heroDef = getCharacterDef(hud.activeCharacterId);
+        const isGliderHero = heroDef.traversalStyle === 'glider';
         hero.root.position.set(px, py, 0);
         hero.root.rotation.set(0, Math.PI, 0);
 
         const wasAirborne = this.prevAirborne;
         this.prevAirborne = phys.isAirborne;
-        if (wasAirborne && !phys.isAirborne && hud.screen !== 'paused' && hud.screen !== 'gameover') {
+        if (
+          wasAirborne &&
+          !phys.isAirborne &&
+          !isGliderHero &&
+          hud.screen !== 'paused' &&
+          hud.screen !== 'gameover'
+        ) {
           hero.triggerLandingSquash();
         }
 
@@ -1056,13 +1149,13 @@ export class SpiderDashGame implements GameHostAdapter {
               ? 'ko'
               : this.gameLoop.getActiveClip();
 
-        let leanForward = 0.12;
-        if (activeClip === 'slide' || activeClip === 'flip' || activeClip === 'idle' || activeClip === 'ko') leanForward = 0;
+        let leanForward = isGliderHero ? 0 : 0.12;
+        if (isGliderHero || activeClip === 'slide' || activeClip === 'flip' || activeClip === 'idle' || activeClip === 'ko') leanForward = 0;
         else if (activeClip === 'fast_fall') leanForward = 0.38;
         else if (activeClip === 'free_fall') leanForward = 0.45;
         else if (activeClip === 'web_swing') leanForward = 0.22;
         else if (activeClip === 'wall_crawl') leanForward = 0.28;
-        hero.setProceduralPose(leanForward, bankRoll);
+        hero.setProceduralPose(leanForward, isGliderHero ? bankRoll * 1.15 : bankRoll);
 
         const shield = hud.activePowerUps.find((p) => p.type === 'shield');
         const gauntlets = hud.activePowerUps.find((p) => p.type === 'gauntlets');
@@ -1097,6 +1190,19 @@ export class SpiderDashGame implements GameHostAdapter {
       }
       if (hud.screen !== 'paused') {
         hero.update(dt, this.elapsedSec);
+      }
+    }
+
+    const currentHeroReady = Boolean(this.heroInstance?.isLoaded);
+    if (currentHeroReady !== this.prevHeroLoaded) {
+      this.prevHeroLoaded = currentHeroReady;
+      const enriched: HudSnapshot = {
+        ...this.gameLoop.getHudSnapshot(),
+        heroReady: currentHeroReady,
+      };
+      this.lastHudSnapshot = enriched;
+      for (const cb of this.hudListeners) {
+        cb(enriched);
       }
     }
 
@@ -1143,16 +1249,51 @@ export class SpiderDashGame implements GameHostAdapter {
       const isSwinging = phys.isSwinging;
       const isTagging = hud.screen === 'tag_in';
       const isAttacking = this.attackTetherTimer > 0 || hud.isAttacking || hud.screen === 'boss_flurry';
+      const isGliderHero = charDef.traversalStyle === 'glider';
 
-      if (isSwinging || isTagging) {
+      if (isGliderHero && isGameplayScreen(hud.screen)) {
+        const gliderPos = this.getHeroGliderWorldPos(hero, phys.x, phys.y);
+        const attackStretch = isAttacking ? 0.9 : 0;
+        const trailLen = 3.0 + hud.speedRatio * 3.8 + attackStretch;
+        this.vfx.updateTether({
+          active: true,
+          style: 'glider',
+          start: gliderPos,
+          end: {
+            x: gliderPos.x,
+            y: gliderPos.y,
+            z: gliderPos.z + trailLen,
+          },
+          color: '#59ff38',
+        });
+
+        const isDodging = Math.abs(laneToX(phys.targetLane) - phys.x) > 0.22;
+        const isBoosting = hud.speedRatio > 0.65 || hud.activePowerUps.some((p) => p.type === 'boost2x');
+        if (isDodging || phys.isAirborne || isBoosting || isAttacking) {
+          this.gliderSparkAccum += dt;
+          const interval = isAttacking ? 0.05 : 0.095;
+          if (this.gliderSparkAccum >= interval) {
+            this.gliderSparkAccum = 0;
+            const side = Math.random() < 0.5 ? -0.42 : 0.42;
+            this.vfx.emitBurst(
+              'vial_sparkle',
+              { x: gliderPos.x + side, y: gliderPos.y - 0.03, z: gliderPos.z + 0.32 },
+              isAttacking ? 3 : 2,
+              isAttacking ? '#b8ff52' : '#59ff38',
+            );
+          }
+        } else {
+          this.gliderSparkAccum = 0.095;
+        }
+      } else if (isSwinging || isTagging) {
         this.vfx.updateTether({
           active: true,
           style: charDef.traversalStyle,
           start: handPos,
           end: {
-            x: phys.x * 0.65,
-            y: Math.max(phys.swingAnchorY, phys.y + 6.8),
-            z: -10.5,
+            x: phys.x - 1.35,
+            y: Math.max(phys.swingAnchorY, phys.y + 8.6),
+            z: -12.8,
           },
           color: tetherColor,
         });
@@ -1210,6 +1351,7 @@ export class SpiderDashGame implements GameHostAdapter {
     const activeSeg = !onMenu
       ? world.segments.find((s) => world.distance >= s.startZ && world.distance < s.endZ)
       : undefined;
+    // Gently lower chase camera ONLY for enclosed indoor_tunnel segments (never catwalks or overpasses).
     const inTunnel = Boolean(
       activeSeg &&
         activeSeg.mode === 'rooftop' &&
@@ -1221,8 +1363,8 @@ export class SpiderDashGame implements GameHostAdapter {
       ? targetTunnelBlend
       : this.tunnelCamBlend + (targetTunnelBlend - this.tunnelCamBlend) * Math.min(1, dt * 4.5);
     if (this.tunnelCamBlend > 0.001) {
-      this.renderer.camera.position.y -= this.tunnelCamBlend * 0.95;
-      this.renderer.camera.rotateX(this.tunnelCamBlend * 0.055);
+      this.renderer.camera.position.y -= this.tunnelCamBlend * 0.72;
+      this.renderer.camera.rotateX(this.tunnelCamBlend * 0.045);
     }
   }
 
@@ -1248,6 +1390,24 @@ export class SpiderDashGame implements GameHostAdapter {
       this.tmpHandPos.z = -0.25;
     }
     return this.tmpHandPos;
+  }
+
+  private getHeroGliderWorldPos(
+    hero: CharacterInstance,
+    fallbackX: number,
+    fallbackY: number,
+  ): { x: number; y: number; z: number } {
+    const ok = hero.getBoneWorldPosition('GliderRoot', this.tmpGliderThree);
+    if (ok) {
+      this.tmpGliderPos.x = this.tmpGliderThree.x;
+      this.tmpGliderPos.y = this.tmpGliderThree.y;
+      this.tmpGliderPos.z = this.tmpGliderThree.z;
+    } else {
+      this.tmpGliderPos.x = fallbackX;
+      this.tmpGliderPos.y = fallbackY + 0.55;
+      this.tmpGliderPos.z = 0;
+    }
+    return this.tmpGliderPos;
   }
 
   private resolveCameraMode(onMenu: boolean, hud: HudSnapshot): CameraMode {
@@ -1455,6 +1615,16 @@ export class SpiderDashGame implements GameHostAdapter {
     const base = this.gameLoop.getDebugHooks();
     this.debugHooks = {
       ...base,
+      getState: () => ({
+        ...base.getState(),
+        heroReady: Boolean(this.heroInstance?.isLoaded),
+      }),
+      startIssue: (issueNumber) => {
+        this.startStoryIssue(issueNumber);
+      },
+      startEndless: (dimension) => {
+        this.startUnlimited(dimension);
+      },
       setScreen: (screen) => {
         base.setScreen(screen);
         if (screen === 'menu' || screen === 'story_map' || screen === 'hangar') {

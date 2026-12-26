@@ -16,6 +16,9 @@ interface PooledEntry<K extends string> {
   rotor?: THREE.Object3D;
   reticle?: THREE.Object3D;
   chevron?: THREE.Object3D;
+  flame?: THREE.Object3D;
+  plume?: THREE.Object3D;
+  halo?: THREE.Object3D;
 }
 
 /** Elastic ease-out curve with ~1.07 overshoot peak around t=0.61. */
@@ -47,6 +50,34 @@ function makeHazardTexture(): THREE.CanvasTexture {
     ctx.strokeStyle = '#111118';
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, 248, 120);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeRedWhiteStripeTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillStyle = '#dc2626';
+    for (let x = -128; x < 256; x += 36) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 18, 0);
+      ctx.lineTo(x + 74, 128);
+      ctx.lineTo(x + 56, 128);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#111118';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, 120, 120);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -134,6 +165,8 @@ export class ObstaclesAndPickups {
   private readonly electricBlueMat = new THREE.MeshBasicMaterial({ color: '#5ce6ff' });
   private readonly hazardTex = makeHazardTexture();
   private readonly hazardMat: THREE.MeshStandardMaterial;
+  private readonly redWhiteStripeTex = makeRedWhiteStripeTexture();
+  private readonly redWhiteStripeMat: THREE.MeshStandardMaterial;
   private readonly crackedTex = makeCrackedDecalTexture();
   private readonly crackedMat: THREE.MeshBasicMaterial;
   private readonly boostTex = makeBoost2xTexture();
@@ -152,6 +185,46 @@ export class ObstaclesAndPickups {
     opacity: 0.34,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
+  });
+  private readonly isoVialLiquidMat = new THREE.MeshStandardMaterial({
+    color: '#c940ff',
+    emissive: '#9214ff',
+    emissiveIntensity: 0.55,
+    roughness: 0.18,
+    metalness: 0.1,
+    toneMapped: false,
+  });
+  private readonly isoVialGlowMat = new THREE.MeshBasicMaterial({
+    color: '#d45aff',
+    transparent: true,
+    opacity: 0.44,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  private readonly isoVialCoreMat = new THREE.MeshBasicMaterial({
+    color: '#f5b8ff',
+  });
+  private readonly flameOuterMat = new THREE.MeshBasicMaterial({
+    color: '#ff6a00',
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  private readonly flameInnerMat = new THREE.MeshBasicMaterial({
+    color: '#fff04d',
+  });
+  private readonly toxicGasMat = new THREE.MeshBasicMaterial({
+    color: '#48ff3c',
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+  });
+  private readonly toxicGasInnerMat = new THREE.MeshBasicMaterial({
+    color: '#c8ff6e',
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
   });
   private readonly vialSpecMat = new THREE.MeshBasicMaterial({
     color: '#ffffff',
@@ -230,6 +303,11 @@ export class ObstaclesAndPickups {
       roughness: 0.5,
       metalness: 0.12,
     });
+    this.redWhiteStripeMat = new THREE.MeshStandardMaterial({
+      map: this.redWhiteStripeTex,
+      roughness: 0.45,
+      metalness: 0.15,
+    });
     this.crackedMat = new THREE.MeshBasicMaterial({
       map: this.crackedTex,
       transparent: true,
@@ -278,19 +356,27 @@ export class ObstaclesAndPickups {
     let rotor: THREE.Object3D | undefined;
     let reticle: THREE.Object3D | undefined;
     let chevron: THREE.Object3D | undefined;
+    let flame: THREE.Object3D | undefined;
+    let plume: THREE.Object3D | undefined;
 
     switch (kind) {
       case 'barrier_low': {
-        // Low riveted Red Pipe Barrier (jump over!).
-        const pipeGeo = new THREE.CylinderGeometry(0.14, 0.14, 2.25, 10);
+        // Low riveted Twin Red Pipe Barrier with red/white caution stripe feet (image_3.png).
+        const pipeGeo = new THREE.CylinderGeometry(0.145, 0.145, 2.28, 12);
         this.addOutlined(g, pipeGeo, this.redPipeMat, [0, 0.78, 0], [0, 0, Math.PI * 0.5], 1.12);
         this.addOutlined(g, pipeGeo, this.redPipeMat, [0, 0.42, 0], [0, 0, Math.PI * 0.5], 1.12);
-        const legGeo = new THREE.BoxGeometry(0.22, 0.92, 0.34);
-        this.addOutlined(g, legGeo, this.darkSteelMat, [-0.95, 0.46, 0]);
-        this.addOutlined(g, legGeo, this.darkSteelMat, [0.95, 0.46, 0]);
-        const capGeo = new THREE.BoxGeometry(0.28, 0.14, 0.46);
-        this.addOutlined(g, capGeo, this.amberGlowMat, [-0.95, 0.92, 0]);
-        this.addOutlined(g, capGeo, this.amberGlowMat, [0.95, 0.92, 0]);
+        const collarGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.16, 12);
+        this.addOutlined(g, collarGeo, this.redPipeMat, [0, 0.78, 0], [0, 0, Math.PI * 0.5], 1.1);
+        this.addOutlined(g, collarGeo, this.redPipeMat, [0, 0.42, 0], [0, 0, Math.PI * 0.5], 1.1);
+        const footGeo = new THREE.BoxGeometry(0.32, 0.88, 0.42);
+        this.addOutlined(g, footGeo, this.redWhiteStripeMat, [-0.96, 0.44, 0], undefined, 1.07);
+        this.addOutlined(g, footGeo, this.redWhiteStripeMat, [0.96, 0.44, 0], undefined, 1.07);
+        const baseGeo = new THREE.BoxGeometry(0.42, 0.12, 0.56);
+        this.addOutlined(g, baseGeo, this.darkSteelMat, [-0.96, 0.06, 0]);
+        this.addOutlined(g, baseGeo, this.darkSteelMat, [0.96, 0.06, 0]);
+        const capGeo = new THREE.BoxGeometry(0.36, 0.14, 0.48);
+        this.addOutlined(g, capGeo, this.darkSteelMat, [-0.96, 0.94, 0]);
+        this.addOutlined(g, capGeo, this.darkSteelMat, [0.96, 0.94, 0]);
         break;
       }
       case 'barrier_high': {
@@ -408,26 +494,80 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'drone_hover': {
-        // Hovering Oscorp Drone: tilted dark fuselage, twin angled wing thrusters, glowing eye!
+        // Sleek comic jetpack fire-trooper / hover-unit with animated thruster flame cones & target ring!
         const dronePivot = new THREE.Group();
-        const hullGeo = new THREE.OctahedronGeometry(0.55, 1);
-        hullGeo.scale(1.25, 0.65, 1.1);
-        this.addOutlined(dronePivot, hullGeo, this.gunmetalMat, [0, 0, 0]);
-        const wingGeo = new THREE.BoxGeometry(0.95, 0.14, 0.45);
-        this.addOutlined(dronePivot, wingGeo, this.darkSteelMat, [-0.72, 0.18, -0.05], [0, 0, 0.38]);
-        this.addOutlined(dronePivot, wingGeo, this.darkSteelMat, [0.72, 0.18, -0.05], [0, 0, -0.38]);
-        const eyeGeo = new THREE.SphereGeometry(0.18, 10, 8);
-        const eye = new THREE.Mesh(eyeGeo, this.laserRedMat);
-        eye.position.set(0, -0.04, 0.56);
-        const jetGeo = new THREE.CylinderGeometry(0.1, 0.16, 0.28, 8);
-        const jL = new THREE.Mesh(jetGeo, this.electricBlueMat);
-        jL.position.set(-0.92, -0.05, -0.08);
-        const jR = new THREE.Mesh(jetGeo, this.electricBlueMat);
-        jR.position.set(0.92, -0.05, -0.08);
-        dronePivot.add(eye, jL, jR);
-        dronePivot.position.y = 1.45;
+
+        // Armored torso & beveled chest harness.
+        const torsoGeo = new THREE.BoxGeometry(0.68, 0.72, 0.44);
+        this.addOutlined(dronePivot, torsoGeo, this.gunmetalMat, [0, 0.08, 0], [0.22, 0, 0], 1.07);
+        const chestGeo = new THREE.BoxGeometry(0.52, 0.34, 0.16);
+        this.addOutlined(dronePivot, chestGeo, this.turretRedMat, [0, 0.18, 0.24], [0.22, 0, 0], 1.07);
+        const coreGeo = new THREE.BoxGeometry(0.24, 0.14, 0.08);
+        const core = new THREE.Mesh(coreGeo, this.amberGlowMat);
+        core.position.set(0, 0.2, 0.33);
+        core.rotation.x = 0.22;
+        dronePivot.add(core);
+
+        // Shoulder armor pauldrons & swept stabilizer wings.
+        const shGeo = new THREE.BoxGeometry(0.28, 0.26, 0.36);
+        this.addOutlined(dronePivot, shGeo, this.turretRedMat, [-0.46, 0.32, 0], [0.2, 0, 0.22]);
+        this.addOutlined(dronePivot, shGeo, this.turretRedMat, [0.46, 0.32, 0], [0.2, 0, -0.22]);
+        const wingGeo = new THREE.BoxGeometry(0.92, 0.11, 0.38);
+        this.addOutlined(dronePivot, wingGeo, this.darkSteelMat, [-0.82, 0.26, -0.18], [0.1, -0.18, 0.34]);
+        this.addOutlined(dronePivot, wingGeo, this.darkSteelMat, [0.82, 0.26, -0.18], [0.1, 0.18, -0.34]);
+        const wingTrimGeo = new THREE.BoxGeometry(0.58, 0.07, 0.14);
+        const wtL = new THREE.Mesh(wingTrimGeo, this.amberGlowMat);
+        wtL.position.set(-0.95, 0.33, -0.22);
+        wtL.rotation.set(0.1, -0.18, 0.34);
+        const wtR = new THREE.Mesh(wingTrimGeo, this.amberGlowMat);
+        wtR.position.set(0.95, 0.33, -0.22);
+        wtR.rotation.set(0.1, 0.18, -0.34);
+        dronePivot.add(wtL, wtR);
+
+        // Compact hovering legs/greaves trailing downward slightly.
+        const legGeo = new THREE.BoxGeometry(0.2, 0.5, 0.22);
+        this.addOutlined(dronePivot, legGeo, this.darkSteelMat, [-0.18, -0.44, -0.06], [0.35, 0, -0.06]);
+        this.addOutlined(dronePivot, legGeo, this.darkSteelMat, [0.18, -0.44, -0.06], [0.35, 0, 0.06]);
+
+        // Armored helmet & glowing crimson visor.
+        const headGeo = new THREE.SphereGeometry(0.23, 12, 10);
+        this.addOutlined(dronePivot, headGeo, this.turretArmorTrimMat, [0, 0.62, 0.08], undefined, 1.09);
+        const visorGeo = new THREE.BoxGeometry(0.32, 0.11, 0.14);
+        const visor = new THREE.Mesh(visorGeo, this.laserRedMat);
+        visor.position.set(0, 0.6, 0.26);
+        dronePivot.add(visor);
+
+        // Twin rear jetpack thruster pods + animated orange/yellow flame exhaust cones underneath!
+        const podGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.58, 10);
+        this.addOutlined(dronePivot, podGeo, this.turretArmorTrimMat, [-0.28, 0.12, -0.32]);
+        this.addOutlined(dronePivot, podGeo, this.turretArmorTrimMat, [0.28, 0.12, -0.32]);
+
+        const flameGrp = new THREE.Group();
+        const outerFlameGeo = new THREE.ConeGeometry(0.17, 0.92, 8);
+        const innerFlameGeo = new THREE.ConeGeometry(0.095, 0.56, 8);
+        for (const fx of [-0.28, 0.28]) {
+          const outer = new THREE.Mesh(outerFlameGeo, this.flameOuterMat);
+          outer.rotation.x = Math.PI;
+          outer.position.set(fx, -0.62, -0.32);
+          const inner = new THREE.Mesh(innerFlameGeo, this.flameInnerMat);
+          inner.rotation.x = Math.PI;
+          inner.position.set(fx, -0.46, -0.32);
+          flameGrp.add(outer, inner);
+        }
+        dronePivot.add(flameGrp);
+        dronePivot.position.y = 1.5;
         g.add(dronePivot);
         rotor = dronePivot;
+        flame = flameGrp;
+
+        // Subtle airborne amber/red target ring framing the hover-trooper.
+        const airRet = new THREE.Group();
+        airRet.position.set(0, 1.52, 0.52);
+        const outerRing = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.04, 6, 24), this.reticleMat);
+        const innerArc = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.028, 6, 20), this.amberGlowMat);
+        airRet.add(outerRing, innerArc);
+        g.add(airRet);
+        reticle = airRet;
         break;
       }
       case 'block_full': {
@@ -533,10 +673,35 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'vent_steam': {
-        const baseGeo = new THREE.BoxGeometry(1.2, 0.9, 1.2);
-        this.addOutlined(g, baseGeo, this.chromeMat, [0, 0.45, 0]);
-        const pipeGeo = new THREE.TorusGeometry(0.46, 0.28, 8, 12, Math.PI);
-        this.addOutlined(g, pipeGeo, this.pumpkinMat, [0, 0.95, 0.12], [0, Math.PI * 0.5, 0]);
+        const baseGeo = new THREE.BoxGeometry(1.32, 0.92, 1.32);
+        this.addOutlined(g, baseGeo, this.chromeMat, [0, 0.46, 0]);
+        const grateGeo = new THREE.BoxGeometry(1.06, 0.08, 1.06);
+        this.addOutlined(g, grateGeo, this.darkSteelMat, [0, 0.93, 0]);
+        const slitGeo = new THREE.BoxGeometry(0.92, 0.09, 0.14);
+        for (const sz of [-0.3, 0, 0.3]) {
+          const slit = new THREE.Mesh(slitGeo, this.toxicGasMat);
+          slit.position.set(0, 0.96, sz);
+          g.add(slit);
+        }
+        const pipeGeo = new THREE.TorusGeometry(0.42, 0.22, 8, 12, Math.PI);
+        this.addOutlined(g, pipeGeo, this.pumpkinMat, [0, 0.92, 0.22], [0, Math.PI * 0.5, 0]);
+
+        // Vivid rising neon-green toxic gas plume puffs above the vent grate.
+        const plumeGrp = new THREE.Group();
+        plumeGrp.position.set(0, 0.98, 0);
+        const puffGeo = new THREE.IcosahedronGeometry(0.32, 1);
+        for (let i = 0; i < 6; i++) {
+          const puff = new THREE.Mesh(puffGeo, i % 2 === 0 ? this.toxicGasMat : this.toxicGasInnerMat);
+          puff.position.set(
+            ((i % 3) - 1) * 0.24,
+            0.25 + i * 0.34,
+            (i % 2 === 0 ? 1 : -1) * 0.12,
+          );
+          puff.scale.setScalar(0.75 + (i % 3) * 0.22);
+          plumeGrp.add(puff);
+        }
+        g.add(plumeGrp);
+        plume = plumeGrp;
         break;
       }
       case 'pumpkin_bomb': {
@@ -616,13 +781,14 @@ export class ObstaclesAndPickups {
 
     g.visible = false;
     this.group.add(g);
-    return { kind, group: g, active: false, entityId: -1, sparkLines, rotor, reticle, chevron };
+    return { kind, group: g, active: false, entityId: -1, sparkLines, rotor, reticle, chevron, flame, plume };
   }
 
   private createPickupMesh(kind: PickupKind): PooledEntry<PickupKind> {
     const g = new THREE.Group();
     g.name = `Pickup_${kind}`;
     let rotor: THREE.Object3D | undefined;
+    let halo: THREE.Object3D | undefined;
 
     switch (kind) {
       case 'vial':
@@ -669,6 +835,62 @@ export class ObstaclesAndPickups {
         }
         g.add(inner);
         rotor = inner;
+        break;
+      }
+      case 'iso_vial': {
+        // Radiant electric violet-purple ISO-Vial unmistakably distinct from yellow/blue vials even from 50m away!
+        const inner = new THREE.Group();
+        const tilt = new THREE.Group();
+        tilt.rotation.z = 0.21;
+        const cylGeo = new THREE.CylinderGeometry(0.175, 0.175, 0.9, 12);
+        this.addOutlined(tilt, cylGeo, this.isoVialLiquidMat, [0, 0, 0], undefined, 1.22);
+        const capGeo = new THREE.CylinderGeometry(0.205, 0.205, 0.13, 12);
+        this.addOutlined(tilt, capGeo, this.darkSteelMat, [0, 0.49, 0], undefined, 1.16);
+        this.addOutlined(tilt, capGeo, this.darkSteelMat, [0, -0.49, 0], undefined, 1.16);
+        const collarGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.055, 12);
+        this.addOutlined(tilt, collarGeo, this.gunmetalMat, [0, 0.4, 0], undefined, 1.14);
+        this.addOutlined(tilt, collarGeo, this.gunmetalMat, [0, -0.4, 0], undefined, 1.14);
+
+        const specStripGeo = new THREE.BoxGeometry(0.052, 0.52, 0.022);
+        const specDotGeo = new THREE.BoxGeometry(0.054, 0.09, 0.022);
+        const specF = new THREE.Mesh(specStripGeo, this.vialSpecMat);
+        specF.position.set(-0.068, 0.07, 0.176);
+        specF.rotation.y = -0.35;
+        const dotF = new THREE.Mesh(specDotGeo, this.vialSpecMat);
+        dotF.position.set(-0.068, -0.26, 0.176);
+        dotF.rotation.y = -0.35;
+        const specB = new THREE.Mesh(specStripGeo, this.vialSpecMat);
+        specB.position.set(0.068, 0.07, -0.176);
+        specB.rotation.y = -0.35;
+        tilt.add(specF, dotF, specB);
+
+        const glow = new THREE.Mesh(new THREE.CapsuleGeometry(0.25, 0.86, 6, 10), this.isoVialGlowMat);
+        tilt.add(glow);
+        inner.add(tilt);
+
+        // Pulsing purple energy halo ring + orbiting tilted sparkle ring + floating diamond cores!
+        const haloGrp = new THREE.Group();
+        const baseHalo = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.048, 6, 24), this.isoVialGlowMat);
+        baseHalo.rotation.x = Math.PI * 0.5;
+        baseHalo.position.y = -0.62;
+        const orbitRing = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.042, 6, 24), this.isoVialGlowMat);
+        orbitRing.rotation.set(Math.PI * 0.34, 0.35, 0);
+        const gemGeo = new THREE.OctahedronGeometry(0.145, 0);
+        gemGeo.scale(0.85, 1.35, 0.85);
+        const topGem = this.addOutlined(haloGrp, gemGeo, this.isoVialCoreMat, [0, 0.78, 0], undefined, 1.2);
+        topGem.castShadow = false;
+        const sideGemA = new THREE.Mesh(gemGeo, this.isoVialCoreMat);
+        sideGemA.position.set(0.48, 0.18, 0);
+        sideGemA.scale.setScalar(0.75);
+        const sideGemB = new THREE.Mesh(gemGeo, this.isoVialCoreMat);
+        sideGemB.position.set(-0.48, -0.12, 0);
+        sideGemB.scale.setScalar(0.75);
+        haloGrp.add(baseHalo, orbitRing, sideGemA, sideGemB);
+        inner.add(haloGrp);
+
+        g.add(inner);
+        rotor = inner;
+        halo = haloGrp;
         break;
       }
       case 'iso8': {
@@ -761,7 +983,7 @@ export class ObstaclesAndPickups {
 
     g.visible = false;
     this.group.add(g);
-    return { kind, group: g, active: false, entityId: -1, rotor };
+    return { kind, group: g, active: false, entityId: -1, rotor, halo };
   }
 
   private acquireObstacle(kind: ObstacleKind): PooledEntry<ObstacleKind> {
@@ -887,7 +1109,7 @@ export class ObstaclesAndPickups {
       }
       if (entry.rotor) {
         if (obs.kind === 'drone_hover') {
-          entry.rotor.position.y = 1.45 + Math.sin(elapsedSec * 4.2 + obs.id) * 0.16;
+          entry.rotor.position.y = 1.5 + Math.sin(elapsedSec * 4.2 + obs.id) * 0.16;
           entry.rotor.rotation.z = Math.sin(elapsedSec * 2.8 + obs.id) * 0.14;
         } else if (obs.kind === 'ac_unit') {
           entry.rotor.rotation.y = elapsedSec * 14;
@@ -903,10 +1125,26 @@ export class ObstaclesAndPickups {
           entry.rotor.position.y = Math.abs(Math.sin(elapsedSec * 3.5 + obs.id)) * 0.06;
         }
       }
+      if (entry.flame) {
+        const flicker = 0.85 + Math.sin(elapsedSec * 38 + obs.id * 1.7) * 0.28 + Math.cos(elapsedSec * 23) * 0.14;
+        entry.flame.scale.set(0.95 + (flicker - 0.85) * 0.2, Math.max(0.55, flicker), 0.95 + (flicker - 0.85) * 0.2);
+      }
+      if (entry.plume) {
+        const children = entry.plume.children;
+        for (let ci = 0; ci < children.length; ci++) {
+          const puff = children[ci];
+          const phase = (elapsedSec * 1.35 + ci / children.length + obs.id * 0.19) % 1;
+          puff.position.y = 0.18 + phase * 2.15;
+          puff.position.x = Math.sin(phase * 4.8 + ci * 1.9 + obs.id) * (0.14 + phase * 0.26);
+          puff.position.z = Math.cos(phase * 4.2 + ci * 2.3) * (0.1 + phase * 0.18);
+          const s = (0.48 + phase * 0.95) * (1 - phase * phase * 0.35);
+          puff.scale.setScalar(Math.max(0.1, s));
+        }
+      }
       if (entry.reticle) {
         const pulse = 1 + Math.sin(elapsedSec * 9.5 + obs.id) * 0.11;
         entry.reticle.scale.setScalar(pulse);
-        entry.reticle.rotation.z = elapsedSec * 1.4;
+        entry.reticle.rotation.z = obs.kind === 'drone_hover' ? -elapsedSec * 1.2 : elapsedSec * 1.4;
       }
       if (entry.chevron) {
         entry.chevron.position.y = 1.56 - Math.abs(Math.sin(elapsedSec * 7.2 + obs.id)) * 0.16;
@@ -934,6 +1172,11 @@ export class ObstaclesAndPickups {
         } else {
           entry.rotor.rotation.y = elapsedSec * 2.8 + p.id * 0.4;
         }
+      }
+      if (entry.halo) {
+        const pulse = 1 + Math.sin(elapsedSec * 7.5 + p.id) * 0.14;
+        entry.halo.scale.setScalar(pulse);
+        entry.halo.rotation.y = -elapsedSec * 3.8;
       }
     }
 
@@ -1016,12 +1259,21 @@ export class ObstaclesAndPickups {
     this.electricBlueMat.dispose();
     this.hazardMat.dispose();
     this.hazardTex.dispose();
+    this.redWhiteStripeMat.dispose();
+    this.redWhiteStripeTex.dispose();
     this.crackedMat.dispose();
     this.crackedTex.dispose();
     this.boostMat.dispose();
     this.boostTex.dispose();
     this.vialLiquidMat.dispose();
     this.vialGlowMat.dispose();
+    this.isoVialLiquidMat.dispose();
+    this.isoVialGlowMat.dispose();
+    this.isoVialCoreMat.dispose();
+    this.flameOuterMat.dispose();
+    this.flameInnerMat.dispose();
+    this.toxicGasMat.dispose();
+    this.toxicGasInnerMat.dispose();
     this.vialSpecMat.dispose();
     this.reticleMat.dispose();
     this.mineCoreMat.dispose();

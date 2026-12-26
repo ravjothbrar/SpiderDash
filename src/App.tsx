@@ -9,6 +9,7 @@ import {
   getRegisteredGameHost,
   subscribeGameHost,
 } from './ui/GameHost';
+import { SpiderEmblem } from './ui/ComicIcons';
 import { HangarScreen } from './ui/HangarScreen';
 import { HudOverlay } from './ui/HudOverlay';
 import { PauseModal } from './ui/PauseModal';
@@ -16,6 +17,7 @@ import { RunSummaryModal } from './ui/RunSummaryModal';
 import { SettingsModal } from './ui/SettingsModal';
 import { StoryMap } from './ui/StoryMap';
 import { TitleScreen } from './ui/TitleScreen';
+import { TutorialOverlay } from './ui/TutorialOverlay';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -118,6 +120,7 @@ export function App({ host: hostProp }: AppProps) {
     }
   });
   const [hud, setHud] = useState<HudSnapshot>(() => createInitialHudSnapshot(save));
+  const [curtainFallbackReady, setCurtainFallbackReady] = useState(false);
   const [menuView, setMenuView] = useState<MenuView>('menu');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [titlePreviewId, setTitlePreviewId] = useState<CharacterId>(
@@ -130,6 +133,17 @@ export function App({ host: hostProp }: AppProps) {
   }>({ vialsEarned: 0, iso8Earned: 0, newlyUnlockedBossId: null });
 
   const prevScreenRef = useRef<HudSnapshot['screen']>(hud.screen);
+
+  // Fallback timeout so the comic loading curtain never hangs in standalone/test hosts
+  useEffect(() => {
+    if (hud.heroReady) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setCurtainFallbackReady(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [hud.heroReady]);
 
   // Bind persistent canvas & HUD subscription whenever activeHost swaps
   useEffect(() => {
@@ -273,6 +287,31 @@ export function App({ host: hostProp }: AppProps) {
     activeHost.startUnlimited();
   }, [activeHost, recordRunStart]);
 
+  const handleStartTutorial = useCallback(() => {
+    recordRunStart(1);
+    setMenuView('menu');
+    setSettingsOpen(false);
+    if (activeHost.startTutorial) {
+      activeHost.startTutorial();
+    } else {
+      activeHost.startStoryIssue(1);
+    }
+  }, [activeHost, recordRunStart]);
+
+  const handleSkipTutorial = useCallback(() => {
+    if (activeHost.skipTutorial) {
+      activeHost.skipTutorial();
+      setSave(activeHost.getSave());
+    } else {
+      const nextSave: SaveData = {
+        ...activeHost.getSave(),
+        tutorialCompleted: true,
+        updatedAt: Date.now(),
+      };
+      handleUpdateSave(nextSave);
+    }
+  }, [activeHost, handleUpdateSave]);
+
   const handleQuitToMenu = useCallback(() => {
     setSettingsOpen(false);
     setMenuView('menu');
@@ -326,6 +365,13 @@ export function App({ host: hostProp }: AppProps) {
   }, [activeHost, inEngineRun, effectiveMenuView]);
 
   const issueTitle = hud.issueNumber > 0 ? getIssueDef(hud.issueNumber).title : 'Unlimited Run';
+  const curtainHidden = Boolean(hud.heroReady) || curtainFallbackReady;
+  const showTutorial =
+    inEngineRun &&
+    hud.screen !== 'paused' &&
+    hud.screen !== 'victory' &&
+    hud.screen !== 'gameover' &&
+    Boolean(hud.tutorialStep);
 
   return (
     <SpiderDashErrorBoundary>
@@ -333,7 +379,7 @@ export function App({ host: hostProp }: AppProps) {
         {/* Persistent full-bleed WebGL canvas mounted across every screen */}
         <canvas ref={canvasRef} className="sd-canvas" aria-label="SpiderDash 3D Game Canvas" />
 
-        {/* Menu / Story Rack / Hangar */}
+        {/* Menu / Story Pipe Board / Hangar */}
         {!inEngineRun && effectiveMenuView === 'menu' && (
           <TitleScreen
             save={save}
@@ -342,6 +388,7 @@ export function App({ host: hostProp }: AppProps) {
             onStartUnlimited={handleStartUnlimited}
             onOpenHangar={() => setMenuView('hangar')}
             onOpenSettings={() => setSettingsOpen(true)}
+            onStartTutorial={handleStartTutorial}
             onToggleMute={handleToggleMute}
             onCyclePreview={handleCycleTitlePreview}
           />
@@ -376,6 +423,11 @@ export function App({ host: hostProp }: AppProps) {
           />
         )}
 
+        {/* Non-blocking Interactive First-Run Tutorial Overlay */}
+        {showTutorial && hud.tutorialStep && (
+          <TutorialOverlay step={hud.tutorialStep} onSkip={handleSkipTutorial} />
+        )}
+
         {/* Pause Modal */}
         {hud.screen === 'paused' && !settingsOpen && (
           <PauseModal
@@ -408,9 +460,29 @@ export function App({ host: hostProp }: AppProps) {
             save={save}
             onUpdateSave={handleUpdateSave}
             onApplySettings={handleApplySettings}
+            onReplayTutorial={handleStartTutorial}
             onClose={() => setSettingsOpen(false)}
           />
         )}
+
+        {/* Comic Loading Curtain — prevents raw/stick-figure flash while hero GLB loads */}
+        <div
+          className={`sd-loading-curtain ${curtainHidden ? 'is-hidden' : ''}`}
+          aria-hidden={curtainHidden}
+          role={curtainHidden ? undefined : 'status'}
+          aria-live={curtainHidden ? undefined : 'polite'}
+        >
+          <div className="sd-loading-card">
+            <div className="sd-loading-emblem">
+              <SpiderEmblem size={54} />
+            </div>
+            <div className="sd-loading-wordmark">SPIDERDASH</div>
+            <div className="sd-loading-rail" aria-hidden="true">
+              <div className="sd-loading-bar" />
+            </div>
+            <div className="sd-loading-label">LOADING SPIDER-VERSE...</div>
+          </div>
+        </div>
       </main>
     </SpiderDashErrorBoundary>
   );

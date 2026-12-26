@@ -95,6 +95,17 @@ VILLAIN_BOSS_CLIPS = [
 
 VILLAIN_IDS = {"green_goblin", "the_spot", "doc_ock", "spiderman_2099"}
 
+HERO_IDS = {
+    "classic_spiderman",
+    "miles_morales",
+    "spider-gwen",
+    "spiderman_noir",
+    "iron_spider",
+    "indian_spiderman",
+}
+
+EXPECTED_ROSTER = sorted(HERO_IDS | VILLAIN_IDS)
+
 EXPECTED_EXTRA_BONES: dict[str, list[str]] = {
     "green_goblin": ["GliderRoot"],
     "iron_spider": [f"Waldo_{c}_{i}" for c in ("UL", "UR", "LL", "LR") for i in range(3)],

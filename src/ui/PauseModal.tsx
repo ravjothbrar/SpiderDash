@@ -50,7 +50,7 @@ export function PauseModal({
         </div>
 
         <div>
-          <div className="comic-font" style={{ fontSize: '0.82rem', marginBottom: 4, color: '#3b374d' }}>
+          <div className="sd-setting-title" style={{ fontSize: '0.84rem', marginBottom: 6, color: '#3b374d' }}>
             QUICK CONTROLS
           </div>
           <div className="sd-legend-grid">
@@ -61,7 +61,7 @@ export function PauseModal({
             <span>S / ↓ : Slide / Drop</span>
             <span>F / Tap : Attack / Counter</span>
             <span>Hold Space : Web-Swing</span>
-            <span>Q : Tag Squad Member</span>
+            <span>P / Esc : Pause</span>
           </div>
         </div>
       </div>

@@ -7,7 +7,7 @@ export const ISO_MILESTONE_LEVELS = [5, 8, 10] as const;
 export const MAX_CHARACTER_LEVEL = 10;
 
 /**
- * Full SpiderDash roster: 5 heroes + 4 playable/boss villains.
+ * Full SpiderDash roster: 6 heroes + 4 playable/boss villains.
  * Every `modelUrl` points to `./models/<id>.glb` for GitHub Pages compatibility.
  */
 export const CHARACTERS: Record<CharacterId, CharacterDef> = {
@@ -41,6 +41,37 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     upgradeVialGrowth: 1.38,
     isoMilestoneLevels: ISO_MILESTONE_LEVELS,
     bio: 'Balancing Brooklyn rooftops with bio-electric Venom strikes, Miles thrives on tight near-miss combos and fast recoveries.',
+  },
+  classic_spiderman: {
+    id: 'classic_spiderman',
+    name: 'Classic Spider-Man',
+    shortName: 'Peter',
+    title: 'Friendly Neighborhood',
+    team: 'hero',
+    traversalStyle: 'web',
+    modelUrl: './models/classic_spiderman.glb',
+    accentColor: '#e0242c',
+    secondaryColor: '#2347c8',
+    webColor: '#f8fafc',
+    portraitAccent: '#e0242c',
+    comicTag: 'EARTH-616',
+    baseMultiplier: 1.0,
+    perk: {
+      type: 'score_boost',
+      label: 'Classic Reflex',
+      description: 'Boosts score gain once your combo starts rolling.',
+      value: 0.15,
+      perLevel: 0.03,
+    },
+    unlock: {
+      method: 'starter',
+      hint: 'Classic Spider-Man unlocked from Issue #1.',
+    },
+    maxLevel: MAX_CHARACTER_LEVEL,
+    baseUpgradeVials: 50,
+    upgradeVialGrowth: 1.38,
+    isoMilestoneLevels: ISO_MILESTONE_LEVELS,
+    bio: 'Queens’ original wall-crawler swings across every skyline with razor-sharp spider-sense, acrobatic precision, and classic red-and-blue grit.',
   },
   'spider-gwen': {
     id: 'spider-gwen',
@@ -342,6 +373,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
 
 export const CHARACTER_LIST: readonly CharacterDef[] = [
   CHARACTERS.miles_morales,
+  CHARACTERS.classic_spiderman,
   CHARACTERS['spider-gwen'],
   CHARACTERS.indian_spiderman,
   CHARACTERS.spiderman_noir,

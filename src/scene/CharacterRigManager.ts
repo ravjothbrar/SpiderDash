@@ -85,6 +85,7 @@ const BONE_ALIASES: Record<string, string[]> = {
   Head: ['Head', 'mixamorigHead', 'mixamorig:Head', 'head'],
   Hips: ['Hips', 'mixamorigHips', 'mixamorig:Hips', 'hips', 'pelvis'],
   Spine1: ['Spine1', 'Spine2', 'Spine', 'mixamorigSpine1', 'spine'],
+  GliderRoot: ['GliderRoot', 'glider_root'],
 };
 
 /**
@@ -129,7 +130,7 @@ function buildSmoothNormalAttribute(geometry: THREE.BufferGeometry): THREE.Buffe
 }
 
 /** Creates a crisp thin comic inverted-hull ShaderMaterial supporting skinned meshes. */
-function createOutlineMaterial(thickness = 0.0095): THREE.ShaderMaterial {
+function createOutlineMaterial(thickness = 0.0045): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: true,
@@ -349,89 +350,145 @@ function buildSpiderSenseArcs(): {
   return { group, material };
 }
 
-/** Builds a clean stylized placeholder figure matching the character's colors while GLB loads. */
+interface GliderThrusterRig {
+  group: THREE.Group;
+  outerPivots: THREE.Group[];
+  innerPivots: THREE.Group[];
+  outerMat: THREE.MeshBasicMaterial;
+  innerMat: THREE.MeshBasicMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+  geometries: THREE.BufferGeometry[];
+}
+
+/**
+ * Verified rest-space offsets under `green_goblin.glb`'s `GliderRoot` bone.
+ * In `green_goblin.glb`, `GliderRoot` sits at char `[-0.0313, 0.4152, -0.1759]`
+ * with rest rotation mapping `+X_local -> -X_char`, `+Y_local -> +Z_char` (forward),
+ * and `+Z_local -> +Y_char` (up), so rear exhaust points along local `-Y`.
+ * Nozzles sit symmetrically on the rear trailing edge under the wing arches at
+ * char `x = ±0.42, y = 0.385, z = -0.40`.
+ */
+const GOBLIN_THRUSTER_LOCAL_OFFSETS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.389, -0.224, -0.03], // Left wing trailing edge (char x = -0.42)
+  [-0.451, -0.224, -0.03], // Right wing trailing edge (char x = +0.42)
+];
+
+/** Builds twin emerald additive thruster cones + nozzle rings attached to GliderRoot. */
+function buildGliderThrusters(): GliderThrusterRig {
+  const group = new THREE.Group();
+  group.name = 'GliderThrusterFlames';
+
+  const outerLen = 0.74;
+  const innerLen = 0.44;
+  const outerGeo = new THREE.ConeGeometry(0.105, outerLen, 12);
+  const innerGeo = new THREE.ConeGeometry(0.056, innerLen, 10);
+  const ringGeo = new THREE.TorusGeometry(0.082, 0.016, 8, 20);
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: '#3dff2e',
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: '#d9ff9e',
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: '#59ff38',
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  const outerPivots: THREE.Group[] = [];
+  const innerPivots: THREE.Group[] = [];
+
+  for (let i = 0; i < GOBLIN_THRUSTER_LOCAL_OFFSETS.length; i++) {
+    const [ox, oy, oz] = GOBLIN_THRUSTER_LOCAL_OFFSETS[i];
+    const nozzle = new THREE.Group();
+    nozzle.name = `GliderThruster_${i === 0 ? 'L' : 'R'}`;
+    nozzle.position.set(ox, oy, oz);
+
+    // Nozzle rim lies in local XZ plane so opening faces local -Y (rearward).
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = Math.PI * 0.5;
+    ring.renderOrder = 6;
+    nozzle.add(ring);
+
+    // Rotate cone 180 deg around X so base stays at y=0 and apex points along local -Y (rearward).
+    const outerPivot = new THREE.Group();
+    const outerCone = new THREE.Mesh(outerGeo, outerMat);
+    outerCone.rotation.x = Math.PI;
+    outerCone.position.y = -outerLen * 0.5;
+    outerCone.renderOrder = 7;
+    outerPivot.add(outerCone);
+    nozzle.add(outerPivot);
+    outerPivots.push(outerPivot);
+
+    const innerPivot = new THREE.Group();
+    const innerCone = new THREE.Mesh(innerGeo, innerMat);
+    innerCone.rotation.x = Math.PI;
+    innerCone.position.y = -innerLen * 0.5;
+    innerCone.renderOrder = 8;
+    innerPivot.add(innerCone);
+    nozzle.add(innerPivot);
+    innerPivots.push(innerPivot);
+
+    group.add(nozzle);
+  }
+
+  group.visible = false;
+  return {
+    group,
+    outerPivots,
+    innerPivots,
+    outerMat,
+    innerMat,
+    ringMat,
+    geometries: [outerGeo, innerGeo, ringGeo],
+  };
+}
+
+/** Builds an invisible bone-anchor-only rig so zero placeholder geometry renders while a GLB loads. */
 function buildFallbackCharacter(id: CharacterId): {
   group: THREE.Group;
   bones: Map<string, THREE.Object3D>;
 } {
-  const def = getCharacterDef(id);
   const group = new THREE.Group();
   group.name = `FallbackRig_${id}`;
 
-  const primaryMat = new THREE.MeshStandardMaterial({
-    color: def.accentColor,
-    roughness: 0.42,
-    metalness: 0.2,
-  });
-  const secondaryMat = new THREE.MeshStandardMaterial({
-    color: def.secondaryColor,
-    roughness: 0.5,
-    metalness: 0.15,
-  });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#f8fbff' });
-  const inkMat = new THREE.MeshBasicMaterial({ color: '#0c0c12', side: THREE.BackSide });
-
-  const addPart = (
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    parent: THREE.Object3D,
-    px: number,
-    py: number,
-    pz: number,
-  ): THREE.Mesh => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(px, py, pz);
-    m.castShadow = true;
-    const o = new THREE.Mesh(geo, inkMat);
-    o.scale.setScalar(1.045);
-    m.add(o);
-    parent.add(m);
-    return m;
-  };
-
-  const hips = new THREE.Group();
+  const hips = new THREE.Object3D();
+  hips.name = 'Hips';
   hips.position.set(0, 0.94, 0);
   group.add(hips);
 
-  const spine = new THREE.Group();
+  const spine = new THREE.Object3D();
+  spine.name = 'Spine1';
   spine.position.set(0, 0.16, 0);
   hips.add(spine);
 
-  addPart(new THREE.BoxGeometry(0.32, 0.22, 0.2), secondaryMat, hips, 0, 0, 0);
-  addPart(new THREE.BoxGeometry(0.38, 0.44, 0.23), primaryMat, spine, 0, 0.22, 0);
-
-  const head = new THREE.Group();
+  const head = new THREE.Object3D();
+  head.name = 'Head';
   head.position.set(0, 0.58, 0);
   spine.add(head);
-  addPart(new THREE.SphereGeometry(0.16, 16, 12), primaryMat, head, 0, 0.04, 0);
 
-  const eyeGeo = new THREE.PlaneGeometry(0.065, 0.045);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeL.position.set(-0.055, 0.055, 0.148);
-  eyeL.rotation.set(0, -0.22, -0.28);
-  const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeR.position.set(0.055, 0.055, 0.148);
-  eyeR.rotation.set(0, 0.22, 0.28);
-  head.add(eyeL, eyeR);
+  const leftHand = new THREE.Object3D();
+  leftHand.name = 'LeftHand';
+  leftHand.position.set(-0.27, -0.1, 0);
+  spine.add(leftHand);
 
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.27, 0.36, 0);
-  spine.add(leftArm);
-  addPart(new THREE.CapsuleGeometry(0.06, 0.36, 6, 8), secondaryMat, leftArm, 0, -0.22, 0);
-  const leftHand = new THREE.Group();
-  leftHand.position.set(0, -0.46, 0);
-  leftArm.add(leftHand);
-
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.27, 0.36, 0);
-  spine.add(rightArm);
-  addPart(new THREE.CapsuleGeometry(0.06, 0.36, 6, 8), secondaryMat, rightArm, 0, -0.22, 0);
-  const rightHand = new THREE.Group();
-  rightHand.position.set(0, -0.46, 0);
-  rightArm.add(rightHand);
-
-  addPart(new THREE.CapsuleGeometry(0.075, 0.56, 6, 8), secondaryMat, hips, -0.11, -0.46, 0);
-  addPart(new THREE.CapsuleGeometry(0.075, 0.56, 6, 8), secondaryMat, hips, 0.11, -0.46, 0);
+  const rightHand = new THREE.Object3D();
+  rightHand.name = 'RightHand';
+  rightHand.position.set(0.27, -0.1, 0);
+  spine.add(rightHand);
 
   const bones = new Map<string, THREE.Object3D>([
     ['Hips', hips],
@@ -544,6 +601,8 @@ class ManagedCharacterInstance implements CharacterInstance {
   private rightHandBone: THREE.Object3D | null = null;
   private headBone: THREE.Object3D | null = null;
   private hipsBone: THREE.Object3D | null = null;
+  private gliderRootBone: THREE.Object3D | null = null;
+  private gliderThrusters: GliderThrusterRig | null = null;
   private fallbackBones = new Map<string, THREE.Object3D>();
 
   private readonly leftGauntlet: THREE.Group;
@@ -647,7 +706,7 @@ class ManagedCharacterInstance implements CharacterInstance {
     this.activeGroup = cloned;
 
     // Attach crisp thin smoothed inverted-hull outlines per mesh/skinnedMesh.
-    this.outlineMaterial = createOutlineMaterial(0.009);
+    this.outlineMaterial = createOutlineMaterial(0.0045);
     const meshesToOutline: THREE.Mesh[] = [];
     cloned.traverse((obj) => {
       const m = obj as THREE.Mesh;
@@ -686,6 +745,11 @@ class ManagedCharacterInstance implements CharacterInstance {
     this.rightHandBone = findBone(cloned, 'RightHand');
     this.headBone = findBone(cloned, 'Head');
     this.hipsBone = findBone(cloned, 'Hips');
+    this.gliderRootBone = findBone(cloned, 'GliderRoot');
+    if (this.id === 'green_goblin' && this.gliderRootBone) {
+      this.gliderThrusters = buildGliderThrusters();
+      this.gliderRootBone.add(this.gliderThrusters.group);
+    }
     this.fallbackBones.clear();
     this.attachPowerUps();
 
@@ -709,7 +773,22 @@ class ManagedCharacterInstance implements CharacterInstance {
     this.mixer.addEventListener('finished', this.finishListener);
 
     this.loaded = true;
+    this.syncAttachmentVisibility();
     this.playClip(this.desiredClip, { ...this.desiredOpts, fadeSec: 0, forceRestart: true });
+  }
+
+  private syncAttachmentVisibility(): void {
+    const ready = this.loaded;
+    this.leftGauntlet.visible = ready && this.gauntletsVisible;
+    this.rightGauntlet.visible = ready && this.gauntletsVisible;
+    this.senseGroup.visible = ready && this.spiderSenseVisible;
+    this.shieldMesh.visible = ready && this.shieldVisible;
+    if (this.gliderThrusters) {
+      this.gliderThrusters.group.visible = ready;
+    }
+    if (!ready || !this.invulnFlash || this.invulnRingOpacity <= 0.02) {
+      this.invulnRing.visible = false;
+    }
   }
 
   private attachPowerUps(): void {
@@ -732,9 +811,7 @@ class ManagedCharacterInstance implements CharacterInstance {
       this.senseGroup.position.set(0, 1.72, 0);
       this.modelRoot.add(this.senseGroup);
     }
-    this.leftGauntlet.visible = this.gauntletsVisible;
-    this.rightGauntlet.visible = this.gauntletsVisible;
-    this.senseGroup.visible = this.spiderSenseVisible;
+    this.syncAttachmentVisibility();
   }
 
   private disposeFallback(group: THREE.Group): void {
@@ -797,21 +874,22 @@ class ManagedCharacterInstance implements CharacterInstance {
 
   setGauntletsVisible(visible: boolean): void {
     this.gauntletsVisible = visible;
-    this.leftGauntlet.visible = visible;
-    this.rightGauntlet.visible = visible;
+    const show = this.loaded && visible;
+    this.leftGauntlet.visible = show;
+    this.rightGauntlet.visible = show;
   }
 
   setShieldVisible(visible: boolean, strength = 1): void {
     this.shieldVisible = visible;
     this.shieldStrength = Math.max(0.2, Math.min(1, strength));
-    this.shieldMesh.visible = visible;
+    this.shieldMesh.visible = this.loaded && visible;
   }
 
   setSpiderSenseVisible(visible: boolean, intensity = 1, color: 'yellow' | 'red' = 'yellow'): void {
     this.spiderSenseVisible = visible;
     this.spiderSenseIntensity = Math.max(0.2, Math.min(1.5, intensity));
     this.spiderSenseColor = color;
-    this.senseGroup.visible = visible;
+    this.senseGroup.visible = this.loaded && visible;
     this.senseMat.color.set(color === 'red' ? '#ff334b' : '#ffe824');
   }
 
@@ -825,7 +903,7 @@ class ManagedCharacterInstance implements CharacterInstance {
   setInvulnerableFlash(active: boolean, ringOpacity = 1): void {
     this.invulnFlash = active;
     this.invulnRingOpacity = Math.max(0, Math.min(1, ringOpacity));
-    if (!active || this.invulnRingOpacity <= 0.02) {
+    if (!this.loaded || !active || this.invulnRingOpacity <= 0.02) {
       this.invulnRing.visible = false;
     }
     if (!active && this.outlineMaterial) {
@@ -846,6 +924,7 @@ class ManagedCharacterInstance implements CharacterInstance {
     else if (boneName === 'RightHand') bone = this.rightHandBone;
     else if (boneName === 'Head') bone = this.headBone;
     else if (boneName === 'Hips') bone = this.hipsBone;
+    else if (boneName === 'GliderRoot') bone = this.gliderRootBone;
     else if (this.activeGroup) bone = findBone(this.activeGroup, boneName);
 
     if (bone) {
@@ -902,21 +981,38 @@ class ManagedCharacterInstance implements CharacterInstance {
       this.headBone.rotation.x = this.headPitch;
     }
 
-    if (this.shieldVisible) {
+    if (this.loaded && this.shieldVisible) {
       this.shieldMat.uniforms.uTime.value = elapsedSec || this.animClock;
       this.shieldMat.uniforms.uStrength.value = this.shieldStrength;
       this.shieldMesh.rotation.y += safeDt * 0.45;
     }
 
-    if (this.spiderSenseVisible) {
+    if (this.loaded && this.spiderSenseVisible) {
       const pulse = 0.9 + Math.sin((elapsedSec || this.animClock) * 28.0) * 0.18;
       this.senseGroup.scale.setScalar(pulse * this.spiderSenseIntensity);
       this.senseGroup.rotation.z = Math.sin((elapsedSec || this.animClock) * 19.0) * 0.16;
       this.senseMat.opacity = this.spiderSenseColor === 'red' ? 1.0 : 0.92;
     }
 
+    if (this.loaded && this.gliderThrusters) {
+      const t = elapsedSec || this.animClock;
+      const flyingFast = this.desiredClip === 'run' || this.desiredClip === 'web_swing' || this.desiredClip === 'free_fall';
+      const thrustBoost = flyingFast ? 0.22 : 0;
+      const { outerPivots, innerPivots, outerMat, innerMat, ringMat } = this.gliderThrusters;
+      for (let i = 0; i < outerPivots.length; i++) {
+        const flicker = Math.sin(t * 42.0 + i * 1.9) * 0.11 + Math.sin(t * 73.0 + i * 3.1) * 0.06;
+        const lenScale = 0.94 + thrustBoost + flicker;
+        const radScale = 0.95 + Math.sin(t * 36.0 + i * 2.3) * 0.06;
+        outerPivots[i].scale.set(radScale, lenScale, radScale);
+        innerPivots[i].scale.set(radScale * 0.96, lenScale * 1.05, radScale * 0.96);
+      }
+      outerMat.opacity = 0.56 + Math.sin(t * 54.0) * 0.12;
+      innerMat.opacity = 0.88 + Math.sin(t * 68.0) * 0.09;
+      ringMat.opacity = 0.85 + Math.sin(t * 32.0) * 0.13;
+    }
+
     // Non-destructive invulnerability pulse (character stays 100% opaque & vivid!).
-    if (this.invulnFlash) {
+    if (this.loaded && this.invulnFlash) {
       const blink = Math.sin((elapsedSec || this.animClock) * 26.0) > 0;
       if (this.invulnRingOpacity > 0.02) {
         this.invulnRing.visible = true;
@@ -927,6 +1023,15 @@ class ManagedCharacterInstance implements CharacterInstance {
       }
       if (this.outlineMaterial) {
         this.outlineMaterial.uniforms.uColor.value.set(blink ? '#5ce6ff' : '#0c0c12');
+      }
+    } else if (!this.loaded) {
+      this.invulnRing.visible = false;
+      this.shieldMesh.visible = false;
+      this.leftGauntlet.visible = false;
+      this.rightGauntlet.visible = false;
+      this.senseGroup.visible = false;
+      if (this.gliderThrusters) {
+        this.gliderThrusters.group.visible = false;
       }
     }
   }
@@ -954,6 +1059,16 @@ class ManagedCharacterInstance implements CharacterInstance {
     this.senseMat.dispose();
     this.invulnRing.geometry.dispose();
     this.invulnRingMat.dispose();
+
+    if (this.gliderThrusters) {
+      for (const geo of this.gliderThrusters.geometries) geo.dispose();
+      this.gliderThrusters.outerMat.dispose();
+      this.gliderThrusters.innerMat.dispose();
+      this.gliderThrusters.ringMat.dispose();
+      this.gliderThrusters.group.parent?.remove(this.gliderThrusters.group);
+      this.gliderThrusters = null;
+    }
+    this.gliderRootBone = null;
 
     const disposeGroup = (grp: THREE.Group) => {
       grp.traverse((obj) => {

@@ -397,14 +397,18 @@ def compute_landmarks_and_unfold(
     # Pelvis frame keeps left->right hip vector strictly horizontal -> both legs hang level at y=0!
     pelvis_src = _frame_from_left_up(l_hip - r_hip, np.array([0.0, 1.0, 0.0]))
     chest_src = _frame_from_left_up(l_sh - r_sh, neck - spine1)
-    head_src = Rot.from_euler("YXZ", [10.0, -4.0, 4.0], degrees=True).as_matrix()
+    head_src = Rot.from_euler("YXZ", [11.1, -4.0, 4.0], degrees=True).as_matrix()
+    # Smoothly distribute the ~61° torso->head twist across the neck cylinder (zero nape flap!)
+    from scipy.spatial.transform import Slerp
+    _neck_slerp = Slerp([0.0, 1.0], Rot.from_matrix([chest_src.T, head_src.T]))
+    neck_tgt = _neck_slerp([0.5])[0].as_matrix()
 
     explicit_world = {
         "Hips": pelvis_src.T,
         "Spine": pelvis_src.T,
         "Spine1": _frame_from_left_up(0.5 * ((l_hip - r_hip) + (l_sh - r_sh)), sh_mid - hip_mid).T,
         "Spine2": chest_src.T,
-        "Neck": chest_src.T,
+        "Neck": neck_tgt,
         "Head": head_src.T,
     }
 
@@ -480,8 +484,10 @@ def make_iron_spider_regions(
 
     regions_u = np.full(len(up), "torso", dtype=object)
 
-    # Head/neck first
+    # Head/neck first (include anterior chin/jawline down to y=0.632, z>=0.096 so smoothing never bleeds torso into chin!)
     regions_u[d_hd <= cut_hd] = "head"
+    is_chin_u = (up[:, 1] >= 0.632) & (up[:, 2] >= 0.096) & (np.abs(up[:, 0] + 0.041) < 0.068)
+    regions_u[is_chin_u] = "head"
 
     # Arms (never collide with torso or legs thanks to geodesic path along the limb!)
     la_m = (regions_u == "torso") & (d_la <= cut_la) & (d_la <= d_ra)
@@ -496,6 +502,27 @@ def make_iron_spider_regions(
     regions_u[rl_m] = "right_leg"
 
     return regions_u[inv]
+
+
+def lock_iron_spider_head_weights(
+    positions: np.ndarray,
+    _faces: np.ndarray,
+    bone_names: list[str],
+    weights: np.ndarray,
+    vert_regions: np.ndarray,
+) -> np.ndarray:
+    """Lock 100% Head weight on the entire sculpted mask above the jawline BEFORE unfolding."""
+    w = weights.copy()
+    head_idx = bone_names.index("Head")
+    p = np.asarray(positions, np.float64)
+    in_head = vert_regions == "head"
+    # Sloped jaw plane: y=0.658 at neck/side-jaw (z<=0.080) tapering down to chin bottom y=0.632 (z>=0.128)
+    jaw_y = 0.658 - 0.55 * np.clip(p[:, 2] - 0.080, 0.0, 0.048)
+    mask = (in_head & (p[:, 1] >= jaw_y)) | ((p[:, 1] >= 0.632) & (p[:, 2] >= 0.096) & (np.abs(p[:, 0] + 0.041) < 0.068))
+    w[mask, :] = 0.0
+    w[mask, head_idx] = 1.0
+    print(f"[{CHAR_ID}] locked 100% Head weight on {int(mask.sum())} mask/chin vertices (neck cylinder blended: {int((in_head & ~mask).sum())})")
+    return w
 
 
 def equalize_right_leg(
@@ -585,22 +612,24 @@ def build() -> dict[str, Any]:
         output_glb=OUTPUT_GLB,
         work_dir=WORK_DIR,
         prep_glb=prep_glb,
-        target_tris=19800,
+        target_tris=21000,
         part_tri_budgets=part_budgets,
-        head_center=(-0.040, 0.710, 0.095),
-        head_radius=0.105,
-        head_inflate_k=3.2,
+        head_center=(-0.041, 0.705, 0.095),
+        head_radius=0.088,
+        head_inflate_k=14.0,
         # Include headroom for the 4 arching waldoes so the body itself stands ~1.76m!
         target_height=2.18,
         landmarks=segs,
         vert_regions_fn=make_iron_spider_regions,
         chain_part_bones=chain_map,
         smooth_iters=12,
+        post_weights_fn=lock_iron_spider_head_weights,
         unfold_pose=unfold,
         realign_after_unfold=True,
         anim_profile={"waldos": True},
         double_sided=False,
         max_tex_size=1024,
+        albedo_max_tex_size=2048,
         albedo_webp_quality=92,
     )
     res = common.run_rig_pipeline(spec)

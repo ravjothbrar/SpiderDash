@@ -16,6 +16,7 @@ import {
   recordIssueComplete,
   saveSave,
   setSquad as setSaveSquad,
+  setTutorialCompleted,
   unlockAllSandbox,
 } from '../data/storage';
 import type {
@@ -42,6 +43,7 @@ import type {
   SetPieceMarker,
   SquadMemberState,
   TrackSegment,
+  TutorialStepInfo,
   WorldSnapshot,
 } from '../types/game';
 import { InputManager } from './InputManager';
@@ -55,13 +57,17 @@ const MAX_FRAME_DT = 0.05;
 const HUD_UPDATE_INTERVAL_SEC = 1 / 30;
 const TRACK_LOOKAHEAD_M = 250;
 const TRACK_PRUNE_BEHIND_M = 45;
-const TAG_IN_DURATION_SEC = 1.1;
-const TAG_SWAP_COOLDOWN_SEC = 8.0;
 const BASE_COMBO_WINDOW_SEC = 4.2;
 const ENDLESS_PORTAL_INTERVAL_M = 260;
 const ENDLESS_BOSS_INTERVAL_M = 850;
-const ENDLESS_SPEED_BASE = 17.5;
-const ENDLESS_SPEED_MAX = 44;
+const ENDLESS_SPEED_BASE = 14.5;
+const ENDLESS_SPEED_MAX = 34.0;
+const ENDLESS_SPEED_RAMP_DISTANCE = 5000;
+const ISO_CHARGE_MAX = 3;
+const OVERDRIVE_DURATION_SEC = 6.0;
+const COMBO_TAG_DURATION_SEC = 1.4;
+const TUTORIAL_SPEED = 13.5;
+const TUTORIAL_COMPLETE_DELAY_SEC = 1.4;
 const BOSS_INTRO_DURATION_SEC = 1.8;
 const BOSS_FLURRY_DURATION_SEC = 2.6;
 const BOSS_COUNTER_SCORE = 1500;
@@ -81,6 +87,58 @@ const ALL_POWERUPS: readonly PowerUpType[] = [
   'slowmo',
   'boost2x',
 ];
+
+const TUTORIAL_STEPS: readonly TutorialStepInfo[] = [
+  {
+    index: 1,
+    total: 5,
+    title: 'LANE DODGE',
+    desktopHint: 'A / D or ← / →',
+    mobileHint: 'SWIPE LEFT / RIGHT',
+    action: 'dodge',
+  },
+  {
+    index: 2,
+    total: 5,
+    title: 'PARKOUR JUMP',
+    desktopHint: 'W / ↑ / SPACE',
+    mobileHint: 'SWIPE UP',
+    action: 'jump',
+  },
+  {
+    index: 3,
+    total: 5,
+    title: 'SLIDE & SLIDE-KICK',
+    desktopHint: 'S / ↓',
+    mobileHint: 'SWIPE DOWN',
+    action: 'slide',
+  },
+  {
+    index: 4,
+    total: 5,
+    title: 'PURPLE ISO-VIAL',
+    desktopHint: 'GRAB 1 PURPLE ISO-VIAL',
+    mobileHint: 'COLLECT GLOWING PURPLE VIAL',
+    action: 'iso',
+  },
+  {
+    index: 5,
+    total: 5,
+    title: 'WEB-SWING',
+    desktopHint: 'HOLD SPACE • RELEASE AT PEAK',
+    mobileHint: 'HOLD SCREEN • RELEASE AT PEAK',
+    action: 'swing',
+  },
+];
+
+const TUTORIAL_COMPLETE_STEP: TutorialStepInfo = {
+  index: 5,
+  total: 5,
+  title: 'TUTORIAL COMPLETE!',
+  desktopHint: '+50 VIALS • +2 ISO-8',
+  mobileHint: '+50 VIALS • +2 ISO-8',
+  action: 'complete',
+};
 
 const FLURRY_WORDS = ['POW!', 'WHAM!', 'THWACK!', 'KRAK!', 'BAM!'] as const;
 
@@ -255,11 +313,12 @@ export class GameLoop {
   private endlessBossIndex = 0;
   private endlessDimensionOrder: DimensionId[] = DIMENSION_LIST.map((d) => d.id);
   private endlessBossOrder: CharacterId[] = [...VILLAIN_IDS];
-  private endlessTunnelPhase = 0;
+  private endlessEnvPhase = 0;
+  private rooftopEnvCycleIndex = 0;
+  private catwalkLaneCycle = 0;
   private rooftopStretchCount = 0;
   private rooftopSegmentsSinceTunnel = 0;
   private inRooftopStretch = false;
-  private tunnelSegsRemaining = 0;
   private rowCounter = 0;
 
   // Milestone & mode-entry banners.
@@ -269,7 +328,7 @@ export class GameLoop {
   private modeBanner?: string;
   private modeBannerTimer = 0;
   private lastModeForBanner: RunMode = 'rooftop';
-  private lastTunnelActive = false;
+  private lastEnvStyleForBanner: TrackSegment['environmentStyle'] = 'rooftop';
 
   // Fixed-timestep & animation loop.
   private accumulator = 0;
@@ -280,14 +339,18 @@ export class GameLoop {
   private hudDirty = true;
   private smoothedFps = 60;
 
-  // Run scoring, currency & combo state.
+  // Run scoring, currency, ISO Overdrive & combo state.
   private score = 0;
   private vialsRun = 0;
   private iso8Run = 0;
+  private isoCharge = 0;
+  private overdriveRemainingSec = 0;
   private enemiesDefeatedRun = 0;
   private combo = 0;
   private maxCombo = 0;
   private comboTimerSec = 0;
+  private comboTag = '';
+  private comboTagTimer = 0;
   private nearMissStreak = 0;
   private elapsedSec = 0;
   private defeatReason?: string;
@@ -299,12 +362,17 @@ export class GameLoop {
   private popups: ComicPopup[] = [];
   private nextPopupId = 1;
 
+  // Guided first-run interactive tutorial state.
+  private tutorialActive = false;
+  private tutorialStepIndex = 0;
+  private tutorialSwingTransitioned = false;
+  private tutorialCompleteDelay = 0;
+  private tutorialIsoSpawnedAt = -999;
+
   // Squad & tag-in state.
   private squad: SquadMemberState[] = [];
   private activeSquadIndex = 0;
-  private tagInTimerSec = 0;
   private tagSwapCooldownSec = 0;
-  private pendingTagTargetIndex = -1;
   private milesBufferAvailable = false;
 
   // Boss state (fallback when no external BossBridge is attached).
@@ -418,6 +486,11 @@ export class GameLoop {
 
   public startStoryIssue(issueNumber: number): void {
     const issue = getIssueDef(clamp(Math.floor(issueNumber), 1, 8));
+    this.tutorialActive = false;
+    this.tutorialStepIndex = 0;
+    this.tutorialSwingTransitioned = false;
+    this.tutorialCompleteDelay = 0;
+    this.tutorialIsoSpawnedAt = -999;
     this.isEndless = false;
     this.issueNumber = issue.number;
     this.currentIssue = issue;
@@ -435,6 +508,11 @@ export class GameLoop {
       seedOverride !== undefined
         ? seedOverride >>> 0
         : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    this.tutorialActive = false;
+    this.tutorialStepIndex = 0;
+    this.tutorialSwingTransitioned = false;
+    this.tutorialCompleteDelay = 0;
+    this.tutorialIsoSpawnedAt = -999;
     this.isEndless = true;
     this.issueNumber = 0;
     this.currentIssue = getIssueDef(1);
@@ -456,7 +534,7 @@ export class GameLoop {
     this.endlessBossOrder = [...VILLAIN_IDS];
     this.shuffleInPlace(orderRng, this.endlessBossOrder);
     this.endlessBossIndex = 0;
-    this.endlessTunnelPhase = Math.floor(orderRng() * 3);
+    this.endlessEnvPhase = Math.floor(orderRng() * 4);
 
     this.nextEndlessPortalZ = ENDLESS_PORTAL_INTERVAL_M;
     this.nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
@@ -465,6 +543,36 @@ export class GameLoop {
     this.callbacks.onDimensionChange?.(this.dimension);
     this.pushPopup('UNLIMITED RUN!', startDim.replace(/_/g, ' ').toUpperCase(), 0.5, 0.24, '#ffd43b', 'boss', 1700);
     this.flushHudIfNeeded(true);
+  }
+
+  public startTutorial(): void {
+    this.isEndless = false;
+    this.issueNumber = 1;
+    this.currentIssue = getIssueDef(1);
+    this.targetDistance = 0;
+    this.dimension = 'brooklyn_sunset';
+    this.tutorialActive = true;
+    this.tutorialStepIndex = 0;
+    this.tutorialSwingTransitioned = false;
+    this.tutorialCompleteDelay = 0;
+    this.tutorialIsoSpawnedAt = -999;
+    this.resetRunState(TUTORIAL_SPEED, this.baseSeed + 1337, true);
+    this.setScreen('playing');
+    this.callbacks.onDimensionChange?.(this.dimension);
+    this.pushPopup('TRAINING RUN', 'STEP 1/5: LANE DODGE', 0.5, 0.24, '#48f0ff', 'boss', 1600);
+    this.flushHudIfNeeded(true);
+  }
+
+  public skipTutorial(): void {
+    this.save = setTutorialCompleted(this.save, true);
+    this.persistAndNotifySave();
+    if (this.tutorialActive) {
+      this.tutorialActive = false;
+      this.startStoryIssue(1);
+    } else {
+      this.hudDirty = true;
+      this.flushHudIfNeeded(true);
+    }
   }
 
   public pause(): void {
@@ -494,6 +602,15 @@ export class GameLoop {
     this.input.reset();
     this.initSquadFromSave();
     this.isEndless = false;
+    this.tutorialActive = false;
+    this.tutorialStepIndex = 0;
+    this.tutorialSwingTransitioned = false;
+    this.tutorialCompleteDelay = 0;
+    this.tutorialIsoSpawnedAt = -999;
+    this.isoCharge = 0;
+    this.overdriveRemainingSec = 0;
+    this.comboTag = '';
+    this.comboTagTimer = 0;
     this.dimension = 'brooklyn_sunset';
     this.physics.reset('brooklyn_sunset', ENDLESS_SPEED_BASE);
     this.popups = [];
@@ -503,7 +620,7 @@ export class GameLoop {
     this.milestoneBannerTimer = 0;
     this.nextMilestoneDistance = 500;
     this.lastModeForBanner = 'rooftop';
-    this.lastTunnelActive = false;
+    this.lastEnvStyleForBanner = 'rooftop';
     this.activeOverrideClip = null;
     this.overrideClipTimerSec = 0;
     this.seedInitialTrack();
@@ -581,6 +698,7 @@ export class GameLoop {
         const pts = Math.round((res.scoreDelta ?? BOSS_COUNTER_SCORE) * this.getTotalMultiplier());
         this.score += pts;
         this.incrementCombo(3);
+        this.setComboTag('COUNTER!');
         this.setOverrideClip(res.clipHint ?? 'counter', 0.45);
         this.save.stats.totalFlawlessCounters += res.flawless ? 1 : 0;
         this.pushPopup('COUNTER!', `+${pts}`, 0.5, 0.32, '#48f0ff', 'counter', 1000);
@@ -602,6 +720,7 @@ export class GameLoop {
     const pts = Math.round(BOSS_COUNTER_SCORE * this.getTotalMultiplier());
     this.score += pts;
     this.incrementCombo(3);
+    this.setComboTag('COUNTER!');
     this.setOverrideClip('counter', 0.45);
     this.save.stats.totalFlawlessCounters += 1;
     this.pushPopup('COUNTER!', `+${pts}`, 0.5, 0.32, '#48f0ff', 'counter', 1000);
@@ -680,15 +799,7 @@ export class GameLoop {
   }
 
   public triggerTagSwap(): boolean {
-    if (!this.canTagSwap()) {
-      return false;
-    }
-    const nextIdx = this.findNextLivingSquadIndex();
-    if (nextIdx === -1 || nextIdx === this.activeSquadIndex) {
-      return false;
-    }
-    this.beginTagIn(nextIdx);
-    return true;
+    return false;
   }
 
   public getWorldSnapshot(): WorldSnapshot {
@@ -731,10 +842,27 @@ export class GameLoop {
       ? this.save.bestEndlessScore
       : (this.save.bestScores[this.issueNumber] ?? 0);
 
+    const activeSeg = this.segments.find(
+      (seg) => p.distance >= seg.startZ && p.distance < seg.endZ,
+    );
+    const activeOpenLanes =
+      activeSeg?.openLanes && activeSeg.openLanes.length > 0
+        ? [...activeSeg.openLanes]
+        : ([-1, 0, 1] as LaneIndex[]);
+    const tutorialStep: TutorialStepInfo | null = this.tutorialActive
+      ? this.tutorialStepIndex >= TUTORIAL_STEPS.length
+        ? TUTORIAL_COMPLETE_STEP
+        : TUTORIAL_STEPS[this.tutorialStepIndex]
+      : null;
+
     return {
       screen: this.screen,
       issueNumber: this.issueNumber,
-      issueTitle: this.isEndless ? 'Unlimited Run' : this.currentIssue.title,
+      issueTitle: this.tutorialActive
+        ? 'Training Run'
+        : this.isEndless
+          ? 'Unlimited Run'
+          : this.currentIssue.title,
       dimension: this.dimension,
       runMode: p.runMode,
       score: Math.floor(this.score),
@@ -773,6 +901,12 @@ export class GameLoop {
       fps: Math.round(this.smoothedFps),
       modeBanner: this.modeBanner,
       milestoneBanner: this.milestoneBanner,
+      isoCharge: this.isoCharge,
+      isoChargeMax: ISO_CHARGE_MAX,
+      overdriveRemainingSec: Number(this.overdriveRemainingSec.toFixed(2)),
+      comboTag: this.comboTag || undefined,
+      activeOpenLanes,
+      tutorialStep,
       audioMuted: this.save.settings.muted,
       elapsedSec: Number(this.elapsedSec.toFixed(2)),
     };
@@ -807,35 +941,20 @@ export class GameLoop {
           this.flushHudIfNeeded(true);
         },
         setCharacter: (id) => {
-          const idx = this.squad.findIndex((m) => m.id === id);
-          if (idx >= 0) {
-            this.squad.forEach((m, i) => {
-              m.isActive = i === idx;
-            });
-            this.activeSquadIndex = idx;
-          } else {
-            const def = getCharacterDef(id);
-            const entry: SquadMemberState = {
-              id,
-              level: getCharacterLevel(this.save, id),
-              hp: 2,
-              maxHp: 2,
-              isKo: false,
-              isActive: true,
-              perkLabel: def.perk.label,
-              multiplier: getCharacterMultiplier(this.save, id),
-            };
-            this.squad.forEach((m) => {
-              m.isActive = false;
-            });
-            if (this.squad.length > 0) {
-              this.squad[0] = entry;
-              this.activeSquadIndex = 0;
-            } else {
-              this.squad.push(entry);
-              this.activeSquadIndex = 0;
-            }
-          }
+          const def = getCharacterDef(id);
+          const entry: SquadMemberState = {
+            id,
+            level: getCharacterLevel(this.save, id),
+            hp: 2,
+            maxHp: 2,
+            isKo: false,
+            isActive: true,
+            perkLabel: def.perk.label,
+            multiplier: getCharacterMultiplier(this.save, id),
+          };
+          this.save = { ...this.save, activeSquad: [id] };
+          this.squad = [entry];
+          this.activeSquadIndex = 0;
           this.hudDirty = true;
           this.flushHudIfNeeded(true);
         },
@@ -903,14 +1022,6 @@ export class GameLoop {
           this.flushHudIfNeeded(true);
         },
         triggerTagIn: () => {
-          const nextIdx = this.findNextLivingSquadIndex();
-          if (nextIdx !== -1) {
-            this.beginTagIn(nextIdx);
-          } else if (this.squad.length > 0) {
-            this.squad[this.activeSquadIndex].isKo = false;
-            this.squad[this.activeSquadIndex].hp = this.squad[this.activeSquadIndex].maxHp;
-            this.beginTagIn(this.activeSquadIndex);
-          }
           this.flushHudIfNeeded(true);
         },
         triggerVictory: () => {
@@ -988,6 +1099,18 @@ export class GameLoop {
       this.tagSwapCooldownSec = Math.max(0, this.tagSwapCooldownSec - dt);
     }
 
+    if (this.overdriveRemainingSec > 0) {
+      this.overdriveRemainingSec = Math.max(0, this.overdriveRemainingSec - dt);
+    }
+
+    if (this.comboTagTimer > 0) {
+      this.comboTagTimer = Math.max(0, this.comboTagTimer - dt);
+      if (this.comboTagTimer === 0) {
+        this.comboTag = '';
+        this.hudDirty = true;
+      }
+    }
+
     if (this.milestoneBannerTimer > 0) {
       this.milestoneBannerTimer = Math.max(0, this.milestoneBannerTimer - dt);
       if (this.milestoneBannerTimer === 0) {
@@ -1004,12 +1127,9 @@ export class GameLoop {
       }
     }
 
-    // Tag-in swing transition (1.1s).
+    // Single-character mode: ignore tag_in state and resume playing cleanly.
     if (this.screen === 'tag_in') {
-      this.tagInTimerSec = Math.max(0, this.tagInTimerSec - dt);
-      if (this.tagInTimerSec === 0) {
-        this.completeTagInTransition();
-      }
+      this.setScreen('playing');
       this.hudDirty = true;
       return;
     }
@@ -1049,6 +1169,16 @@ export class GameLoop {
       return;
     }
 
+    // Tutorial completion outro timer -> seamlessly begin Issue #1.
+    if (this.tutorialActive && this.tutorialCompleteDelay > 0) {
+      this.tutorialCompleteDelay = Math.max(0, this.tutorialCompleteDelay - dt);
+      if (this.tutorialCompleteDelay === 0) {
+        this.tutorialActive = false;
+        this.startStoryIssue(1);
+        return;
+      }
+    }
+
     // Decay active power-up timers.
     this.tickPowerUps(dt);
 
@@ -1073,9 +1203,7 @@ export class GameLoop {
       this.pause();
       return;
     } else if (action === 'tag_swap') {
-      if (this.triggerTagSwap()) {
-        return;
-      }
+      // Single-character mode: tag swap is intentionally a no-op.
     } else if (action === 'left') {
       wantLeft = true;
     } else if (action === 'right') {
@@ -1126,35 +1254,45 @@ export class GameLoop {
 
     const physAfter = this.physics.getState();
 
-    // Passive distance score.
-    const distDelta = Math.max(0, physAfter.distance - physBefore.distance);
-    this.score += distDelta * 2.5 * this.getTotalMultiplier();
+    // Passive distance score (pause passive scoring during tutorial).
+    if (!this.tutorialActive) {
+      const distDelta = Math.max(0, physAfter.distance - physBefore.distance);
+      this.score += distDelta * 2.5 * this.getTotalMultiplier();
 
-    // Distance milestone banners every 500m.
-    while (physAfter.distance >= this.nextMilestoneDistance) {
-      const m = this.nextMilestoneDistance;
-      this.milestoneBanner = `${m.toLocaleString('en-US')} METERS`;
-      this.milestoneBannerTimer = 2.4;
-      this.nextMilestoneDistance += 500;
-      this.hudDirty = true;
+      // Distance milestone banners every 500m.
+      while (physAfter.distance >= this.nextMilestoneDistance) {
+        const m = this.nextMilestoneDistance;
+        this.milestoneBanner = `${m.toLocaleString('en-US')} METERS`;
+        this.milestoneBannerTimer = 2.4;
+        this.nextMilestoneDistance += 500;
+        this.hudDirty = true;
+      }
+    } else {
+      this.maintainTutorialProps(physAfter.distance);
     }
 
-    // Mode-entry & reactor tunnel banners.
+    // Mode-entry & set-piece environment banners.
     const activeSeg = this.segments.find(
       (seg) => physAfter.distance >= seg.startZ && physAfter.distance < seg.endZ,
     );
-    const isTunnel =
-      physAfter.runMode === 'rooftop' && activeSeg?.environmentStyle === 'indoor_tunnel';
-    if (isTunnel && !this.lastTunnelActive) {
-      this.lastModeForBanner = physAfter.runMode;
-      this.modeBanner = 'REACTOR TUNNEL! SWIPE DOWN TO SLIDE & KICK';
-      this.modeBannerTimer = 2.6;
-      this.hudDirty = true;
-    } else if (physAfter.runMode !== this.lastModeForBanner) {
-      this.lastModeForBanner = physAfter.runMode;
-      this.triggerModeBannerForMode(physAfter.runMode);
+    const activeEnv = activeSeg?.environmentStyle ?? (physAfter.runMode === 'web_swing' ? 'subway_canyon' : 'rooftop');
+    if (!this.tutorialActive) {
+      if (physAfter.runMode !== this.lastModeForBanner) {
+        this.lastModeForBanner = physAfter.runMode;
+        this.lastEnvStyleForBanner = activeEnv;
+        this.triggerModeBannerForMode(physAfter.runMode, activeEnv);
+      } else if (activeEnv !== this.lastEnvStyleForBanner) {
+        this.lastEnvStyleForBanner = activeEnv;
+        if (
+          activeEnv === 'narrow_catwalk' ||
+          activeEnv === 'elevated_overpass' ||
+          activeEnv === 'indoor_tunnel' ||
+          activeEnv === 'subway_canyon'
+        ) {
+          this.triggerModeBannerForMode(physAfter.runMode, activeEnv);
+        }
+      }
     }
-    this.lastTunnelActive = Boolean(isTunnel);
 
     // Process physics event stream.
     for (let i = 0; i < events.length; i++) {
@@ -1174,17 +1312,32 @@ export class GameLoop {
     this.hudDirty = true;
   }
 
-  private triggerModeBannerForMode(mode: RunMode): void {
+  private triggerModeBannerForMode(
+    mode: RunMode,
+    envStyle?: TrackSegment['environmentStyle'],
+  ): void {
     if (mode === 'free_fall') {
       this.modeBanner = 'PORTAL DIVE! FLY THROUGH RINGS • DODGE RED MINES';
       this.modeBannerTimer = 2.6;
       this.hudDirty = true;
-    } else if (mode === 'web_swing') {
-      this.modeBanner = 'WEB-SWING! HOLD TO SWING • RELEASE AT PEAK';
+    } else if (mode === 'web_swing' || envStyle === 'subway_canyon') {
+      this.modeBanner = 'SUBWAY CANYON! HOLD TO SWING • RELEASE AT PEAK';
       this.modeBannerTimer = 2.6;
       this.hudDirty = true;
     } else if (mode === 'wall_crawl') {
       this.modeBanner = 'WALL-CRAWL! SWIPE LEFT / RIGHT';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    } else if (envStyle === 'narrow_catwalk') {
+      this.modeBanner = 'NARROW CATWALK! STAY IN LANE • JUMP & SLIDE';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    } else if (envStyle === 'elevated_overpass') {
+      this.modeBanner = 'FUEL TANK OVERPASS! LAUNCH OFF THE RAMP';
+      this.modeBannerTimer = 2.6;
+      this.hudDirty = true;
+    } else if (envStyle === 'indoor_tunnel') {
+      this.modeBanner = 'REACTOR TUNNEL! SLIDE-KICK TROOPERS';
       this.modeBannerTimer = 2.6;
       this.hudDirty = true;
     }
@@ -1192,6 +1345,24 @@ export class GameLoop {
 
   private handlePhysicsEvent(evt: PhysicsEvent): void {
     this.callbacks.onEvent?.(evt);
+
+    if (this.tutorialActive && this.tutorialCompleteDelay === 0) {
+      if (
+        this.tutorialStepIndex === 0 &&
+        (evt.type === 'dodge_left' ||
+          evt.type === 'dodge_right' ||
+          evt.type === 'air_dodge_left' ||
+          evt.type === 'air_dodge_right')
+      ) {
+        this.advanceTutorialStep();
+      } else if (this.tutorialStepIndex === 1 && evt.type === 'jump') {
+        this.advanceTutorialStep();
+      } else if (this.tutorialStepIndex === 2 && evt.type === 'slide') {
+        this.advanceTutorialStep();
+      } else if (this.tutorialStepIndex === 4 && evt.type === 'swing_release') {
+        this.completeTutorial();
+      }
+    }
 
     switch (evt.type) {
       case 'vial_pickup': {
@@ -1205,7 +1376,38 @@ export class GameLoop {
         const count = Math.max(1, evt.value ?? 1);
         this.iso8Run += count;
         this.score += (evt.scoreDelta ?? 300) * this.getTotalMultiplier();
-        this.pushPopup('ISO-8!', `+${count}`, 0.52, 0.36, '#38d9ff', 'bonus', 760);
+        if (evt.pickupKind === 'iso_vial') {
+          this.incrementCombo(evt.comboDelta ?? 2);
+          this.isoCharge += 1;
+          if (this.isoCharge >= ISO_CHARGE_MAX) {
+            this.isoCharge = 0;
+            this.overdriveRemainingSec = OVERDRIVE_DURATION_SEC;
+            this.activatePowerUp('shield', OVERDRIVE_DURATION_SEC);
+            this.activatePowerUp('magnet', OVERDRIVE_DURATION_SEC);
+            this.activatePowerUp('boost2x', OVERDRIVE_DURATION_SEC);
+            const bonus = Math.round(1000 * this.getTotalMultiplier());
+            this.score += bonus;
+            this.setComboTag('OVERDRIVE!');
+            this.pushPopup('ISO OVERDRIVE!', `+${bonus}`, 0.5, 0.28, '#c084ff', 'boss', 1200);
+          } else {
+            this.setComboTag('ISO VIAL!');
+            this.pushPopup(
+              'ISO-VIAL!',
+              `${this.isoCharge}/${ISO_CHARGE_MAX} CHARGE`,
+              0.52,
+              0.36,
+              '#c084ff',
+              'bonus',
+              820,
+            );
+          }
+          if (this.tutorialActive && this.tutorialCompleteDelay === 0 && this.tutorialStepIndex === 3) {
+            this.advanceTutorialStep();
+          }
+        } else {
+          this.pushPopup('ISO-8!', `+${count}`, 0.52, 0.36, '#38d9ff', 'bonus', 760);
+        }
+        this.hudDirty = true;
         break;
       }
       case 'powerup_pickup': {
@@ -1229,6 +1431,7 @@ export class GameLoop {
             ? 1 + this.getActivePerkValue()
             : 1;
         this.incrementCombo(evt.comboDelta ?? 3);
+        this.setComboTag('PRECISION');
         const pts = Math.round((evt.scoreDelta ?? 500) * spotMult * this.getTotalMultiplier());
         this.score += pts;
         this.pushPopup(
@@ -1252,6 +1455,7 @@ export class GameLoop {
         this.score += pts;
         if (evt.reason === 'slide_kick') {
           this.vialsRun += 5;
+          this.setComboTag('SLIDE-KICK!');
           this.hudDirty = true;
           this.pushPopup(
             pickRandom(this.rng, ['WHAK!', 'BAM!', 'POW!']),
@@ -1263,6 +1467,7 @@ export class GameLoop {
             760,
           );
         } else if (evt.reason === 'aerial_kick') {
+          this.setComboTag('AERIAL KO!');
           this.pushPopup(
             'POW! AERIAL KO!',
             `+${pts}`,
@@ -1273,6 +1478,7 @@ export class GameLoop {
             780,
           );
         } else {
+          this.setComboTag('HIT');
           this.pushPopup(
             pickRandom(this.rng, ['SMASH!', 'POW!', 'WHAM!']),
             `+${pts}`,
@@ -1295,8 +1501,10 @@ export class GameLoop {
         const pts = Math.round((evt.scoreDelta ?? 150) * slowmoBonus * this.getTotalMultiplier());
         this.score += pts;
         if (evt.reason === 'slide_clear') {
+          this.setComboTag('SLIDE!');
           this.pushPopup('SLIDE!', `+${pts}`, 0.5, 0.38, '#48f0ff', 'combo', 650);
         } else {
+          this.setComboTag('NEAR MISS!');
           this.pushPopup('NEAR MISS!', `+${pts}`, 0.5, 0.4, '#ffd43b', 'combo', 650);
         }
         break;
@@ -1327,6 +1535,7 @@ export class GameLoop {
       case 'swing_release': {
         if (evt.peakBonus) {
           this.incrementCombo(1);
+          this.setComboTag('PRECISION');
           this.pushPopup('PEAK LAUNCH!', 'THWIP!', 0.5, 0.32, '#ffd43b', 'onomatopoeia', 650);
         }
         break;
@@ -1365,55 +1574,7 @@ export class GameLoop {
     }
     this.combo = 0;
     this.nearMissStreak = 0;
-
-    const nextIdx = this.findNextLivingSquadIndex();
-    if (nextIdx !== -1) {
-      this.beginTagIn(nextIdx);
-      return;
-    }
     this.triggerRunGameOver(reason);
-  }
-
-  private beginTagIn(targetIndex: number): void {
-    this.pendingTagTargetIndex = targetIndex;
-    this.tagInTimerSec = TAG_IN_DURATION_SEC;
-    this.tagSwapCooldownSec = TAG_SWAP_COOLDOWN_SEC;
-    this.setOverrideClip('tag_in', TAG_IN_DURATION_SEC);
-    const prevId = this.getActiveCharacterId();
-    const nextId = this.squad[targetIndex]?.id ?? prevId;
-    this.pushPopup('TAG IN!', getCharacterDef(nextId).shortName.toUpperCase(), 0.5, 0.3, '#ffd43b', 'boss', 1000);
-    this.setScreen('tag_in');
-    this.callbacks.onTagIn?.(nextId, prevId);
-  }
-
-  private completeTagInTransition(): void {
-    const prevIdx = this.activeSquadIndex;
-    const nextIdx =
-      this.pendingTagTargetIndex >= 0 && this.pendingTagTargetIndex < this.squad.length
-        ? this.pendingTagTargetIndex
-        : prevIdx;
-    this.pendingTagTargetIndex = -1;
-
-    this.squad.forEach((m, i) => {
-      m.isActive = i === nextIdx;
-    });
-    this.activeSquadIndex = nextIdx;
-    this.physics.clearKo();
-    this.postTagInvulnSec = 2.0;
-
-    // Clear obstacles immediately in front of the player so tag-in always feels heroic & fair.
-    const dist = this.physics.getState().distance;
-    for (let i = 0; i < this.obstacles.length; i++) {
-      const obs = this.obstacles[i];
-      if (obs.z >= dist - 2 && obs.z <= dist + 18) {
-        obs.destroyed = true;
-      }
-    }
-
-    this.milesBufferAvailable =
-      getCharacterDef(this.getActiveCharacterId()).perk.type === 'combo_shield';
-
-    this.setScreen('playing');
   }
 
   private completeIssueVictory(): void {
@@ -1492,6 +1653,9 @@ export class GameLoop {
   }
 
   private checkRunProgression(distance: number): void {
+    if (this.tutorialActive) {
+      return;
+    }
     if (!this.isEndless) {
       const progress = this.targetDistance > 0 ? distance / this.targetDistance : 0;
       const lastPiece = this.currentIssue.setPieces[this.currentIssue.setPieces.length - 1];
@@ -1825,24 +1989,26 @@ export class GameLoop {
     };
   }
 
-  private resetRunState(startSpeed: number, seed: number): void {
+  private resetRunState(startSpeed: number, seed: number, keepTutorial = false): void {
     this.rng = createRng(seed);
     this.score = 0;
     this.vialsRun = 0;
     this.iso8Run = 0;
+    this.isoCharge = 0;
+    this.overdriveRemainingSec = 0;
     this.enemiesDefeatedRun = 0;
     this.combo = 0;
     this.maxCombo = 0;
     this.comboTimerSec = 0;
+    this.comboTag = '';
+    this.comboTagTimer = 0;
     this.nearMissStreak = 0;
     this.elapsedSec = 0;
     this.defeatReason = undefined;
     this.isNewBest = false;
     this.starsEarned = 0;
     this.postTagInvulnSec = 0;
-    this.tagInTimerSec = 0;
     this.tagSwapCooldownSec = 0;
-    this.pendingTagTargetIndex = -1;
     this.activePowerUps = [];
     this.popups = [];
     this.nextMilestoneDistance = 500;
@@ -1851,7 +2017,9 @@ export class GameLoop {
     this.modeBanner = undefined;
     this.modeBannerTimer = 0;
     this.lastModeForBanner = 'rooftop';
-    this.lastTunnelActive = false;
+    this.lastEnvStyleForBanner = 'rooftop';
+    this.rooftopEnvCycleIndex = 0;
+    this.catwalkLaneCycle = 0;
     this.activeOverrideClip = null;
     this.overrideClipTimerSec = 0;
     this.bossSpawnedForRun = false;
@@ -1861,6 +2029,13 @@ export class GameLoop {
     this.bossBridge?.clear();
     this.accumulator = 0;
     this.input.reset();
+    if (!keepTutorial) {
+      this.tutorialActive = false;
+      this.tutorialStepIndex = 0;
+      this.tutorialSwingTransitioned = false;
+      this.tutorialCompleteDelay = 0;
+      this.tutorialIsoSpawnedAt = -999;
+    }
 
     this.initSquadFromSave();
     this.physics.reset(this.dimension, startSpeed);
@@ -1876,24 +2051,134 @@ export class GameLoop {
     this.seedInitialTrack();
   }
 
+  private setComboTag(tag: string): void {
+    this.comboTag = tag;
+    this.comboTagTimer = COMBO_TAG_DURATION_SEC;
+    this.hudDirty = true;
+  }
+
+  private advanceTutorialStep(): void {
+    if (!this.tutorialActive || this.tutorialCompleteDelay > 0) {
+      return;
+    }
+    const p = this.physics.getState();
+    this.tutorialStepIndex = Math.min(TUTORIAL_STEPS.length - 1, this.tutorialStepIndex + 1);
+    const step = TUTORIAL_STEPS[this.tutorialStepIndex];
+    this.pushPopup(
+      `STEP ${step.index}/${step.total}`,
+      step.title,
+      0.5,
+      0.24,
+      step.action === 'iso' ? '#c084ff' : '#48f0ff',
+      'bonus',
+      1150,
+    );
+
+    if (this.tutorialStepIndex === 2) {
+      // Drop a friendly slide-kick trooper ahead in the player's current lane.
+      this.obstacles.push(this.createObstacle('block_full', p.lane, p.distance + 20, 0));
+    } else if (this.tutorialStepIndex === 3) {
+      this.spawnTutorialIsoRow(p.distance + 18);
+    } else if (this.tutorialStepIndex === 4 && !this.tutorialSwingTransitioned) {
+      this.transitionTutorialToSwing(p.distance);
+    }
+    this.hudDirty = true;
+  }
+
+  private spawnTutorialIsoRow(z: number): void {
+    this.tutorialIsoSpawnedAt = z;
+    for (const lane of [-1, 0, 1] as const) {
+      this.pickups.push(this.createPickup('iso_vial', lane, z, 1.15, undefined, 1));
+    }
+    this.pickups.push(this.createPickup('iso_vial', 0, z + 3.2, 1.15, undefined, 1));
+    this.pickups.push(this.createPickup('iso_vial', 0, z + 6.4, 1.15, undefined, 1));
+  }
+
+  private transitionTutorialToSwing(playerDist: number): void {
+    this.tutorialSwingTransitioned = true;
+    const startZ = Math.floor(playerDist);
+    // Replace segments ahead of the player with a clean subway_canyon swing practice lane.
+    this.segments = this.segments.filter((s) => s.endZ <= startZ);
+    const swingSeg: TrackSegment = {
+      id: this.nextSegmentId++,
+      index: this.nextSegmentIndex++,
+      startZ,
+      length: 140,
+      endZ: startZ + 140,
+      mode: 'web_swing',
+      dimension: this.dimension,
+      hasGap: false,
+      laneWidth: 2.6,
+      roadWidth: 8.4,
+      elevation: 0,
+      deckY: 0,
+      propsSeed: Math.floor(this.rng() * 100000),
+      hasWebAnchor: true,
+      environmentStyle: 'subway_canyon',
+    };
+    this.segments.push(swingSeg);
+    this.generatedEndZ = swingSeg.endZ;
+    this.obstacles = this.obstacles.filter((o) => o.z < startZ);
+    this.pickups = this.pickups.filter((pk) => pk.z < startZ);
+    this.populateWebSwingSegment(swingSeg);
+    const modeEvt = this.physics.setMode('web_swing');
+    if (modeEvt) {
+      this.callbacks.onEvent?.(modeEvt);
+    }
+  }
+
+  private maintainTutorialProps(playerDist: number): void {
+    if (!this.tutorialActive || this.tutorialCompleteDelay > 0) {
+      return;
+    }
+    if (this.tutorialStepIndex === 3) {
+      const hasUpcomingIso = this.pickups.some(
+        (pk) => !pk.collected && pk.kind === 'iso_vial' && pk.z >= playerDist - 1 && pk.z <= playerDist + 32,
+      );
+      if (!hasUpcomingIso && playerDist >= this.tutorialIsoSpawnedAt - 4) {
+        this.spawnTutorialIsoRow(playerDist + 18);
+      }
+    } else if (this.tutorialStepIndex === 4 && !this.tutorialSwingTransitioned) {
+      this.transitionTutorialToSwing(playerDist);
+    }
+  }
+
+  private completeTutorial(): void {
+    if (!this.tutorialActive || this.tutorialCompleteDelay > 0) {
+      return;
+    }
+    this.tutorialStepIndex = TUTORIAL_STEPS.length;
+    this.tutorialCompleteDelay = TUTORIAL_COMPLETE_DELAY_SEC;
+    this.save = setTutorialCompleted(this.save, true);
+    this.save = addCurrency(this.save, 50, 2);
+    this.persistAndNotifySave();
+    this.pushPopup(
+      'TUTORIAL COMPLETE!',
+      '+50 VIALS • +2 ISO-8',
+      0.5,
+      0.24,
+      '#ffd43b',
+      'boss',
+      1800,
+    );
+    this.hudDirty = true;
+  }
+
   private initSquadFromSave(): void {
-    const ids =
-      this.save.activeSquad.length > 0
-        ? this.save.activeSquad.slice(0, 3)
-        : (['miles_morales'] as CharacterId[]);
-    this.squad = ids.map((id, index) => {
-      const def = getCharacterDef(id);
-      return {
-        id,
-        level: getCharacterLevel(this.save, id),
+    const activeId: CharacterId = this.save.activeSquad[0] ?? 'miles_morales';
+    const def = getCharacterDef(activeId);
+    this.squad = [
+      {
+        id: activeId,
+        level: getCharacterLevel(this.save, activeId),
         hp: 2,
         maxHp: 2,
         isKo: false,
-        isActive: index === 0,
+        isActive: true,
         perkLabel: def.perk.label,
-        multiplier: getCharacterMultiplier(this.save, id),
-      };
-    });
+        multiplier: getCharacterMultiplier(this.save, activeId),
+      },
+    ];
     this.activeSquadIndex = 0;
   }
 
@@ -1981,6 +2266,7 @@ export class GameLoop {
 
   private isPlayerInvulnerable(): boolean {
     return (
+      this.tutorialActive ||
       this.manualInvulnerable ||
       this.postTagInvulnSec > 0 ||
       this.physics.getState().internalInvulnTimer > 0
@@ -1988,27 +2274,16 @@ export class GameLoop {
   }
 
   private canTagSwap(): boolean {
-    return (
-      this.screen === 'playing' &&
-      this.tagSwapCooldownSec <= 0 &&
-      this.findNextLivingSquadIndex() !== -1
-    );
-  }
-
-  private findNextLivingSquadIndex(): number {
-    for (let offset = 1; offset < this.squad.length; offset++) {
-      const idx = (this.activeSquadIndex + offset) % this.squad.length;
-      if (!this.squad[idx].isKo) {
-        return idx;
-      }
-    }
-    return -1;
+    return false;
   }
 
   private computeTargetSpeed(distance: number): number {
+    if (this.tutorialActive) {
+      return TUTORIAL_SPEED;
+    }
     if (this.isEndless) {
-      const t = clamp(distance / 3600, 0, 1);
-      return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_MAX - ENDLESS_SPEED_BASE) * Math.pow(t, 0.85);
+      const t = clamp(distance / ENDLESS_SPEED_RAMP_DISTANCE, 0, 1);
+      return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_MAX - ENDLESS_SPEED_BASE) * Math.pow(t, 0.9);
     }
     const progress = this.targetDistance > 0 ? clamp(distance / this.targetDistance, 0, 1) : 0;
     return this.currentIssue.speedBase + (this.currentIssue.speedMax - this.currentIssue.speedBase) * progress;
@@ -2196,7 +2471,6 @@ export class GameLoop {
     this.rooftopStretchCount = 1;
     this.rooftopSegmentsSinceTunnel = 1;
     this.inRooftopStretch = true;
-    this.tunnelSegsRemaining = 0;
 
     // Clean safe runway opening segment so first 1.5s feel welcoming & iconic!
     const introSeg: TrackSegment = {
@@ -2257,6 +2531,42 @@ export class GameLoop {
     while (this.generatedEndZ < playerDist + TRACK_LOOKAHEAD_M) {
       const startZ = this.generatedEndZ;
       const prevSeg = this.segments[this.segments.length - 1];
+
+      // Calm flat tutorial segments so the 5-step training run never drops the player into a gap or hazard wall.
+      if (this.tutorialActive) {
+        const mode: RunMode = this.tutorialStepIndex >= 4 ? 'web_swing' : 'rooftop';
+        const length = mode === 'web_swing' ? 80 : 52;
+        const envStyle: TrackSegment['environmentStyle'] =
+          mode === 'web_swing' ? 'subway_canyon' : 'rooftop';
+        const seg: TrackSegment = {
+          id: this.nextSegmentId++,
+          index: this.nextSegmentIndex++,
+          startZ,
+          length,
+          endZ: startZ + length,
+          mode,
+          dimension: this.dimension,
+          hasGap: false,
+          laneWidth: 2.6,
+          roadWidth: 8.4,
+          elevation: 0,
+          deckY: 0,
+          propsSeed: Math.floor(this.rng() * 100000),
+          hasWebAnchor: mode === 'web_swing',
+          environmentStyle: envStyle,
+        };
+        this.segments.push(seg);
+        this.generatedEndZ = seg.endZ;
+        if (mode === 'web_swing') {
+          this.populateWebSwingSegment(seg);
+        } else {
+          for (let z = seg.startZ + 8; z < seg.endZ - 4; z += 5.5) {
+            this.pickups.push(this.createPickup('vial', 0, z, 1.1, seg.id, 1));
+          }
+        }
+        continue;
+      }
+
       const spec = this.resolveSetPieceAt(startZ);
       const mode = spec.mode;
       const dim = spec.dimension;
@@ -2270,17 +2580,12 @@ export class GameLoop {
               ? 56
               : 54;
 
-      // Determine indoor reactor tunnel stretches (Issue #5 Oscorp rooftops & every 3rd rooftop stretch).
-      const isOscorpIssue5Tunnel =
-        !this.isEndless &&
-        this.currentIssue.number === 5 &&
-        dim === 'oscorp_reactor' &&
-        mode === 'rooftop' &&
-        this.nextSegmentIndex > 0;
-
-      let environmentStyle: 'rooftop' | 'indoor_tunnel' = 'rooftop';
+      let environmentStyle: TrackSegment['environmentStyle'] = 'rooftop';
       let hasBlastDoor = false;
       let hasTunnelExitPortal = false;
+      let hasOrangeTankRamp = false;
+      let hasGlassRunway = false;
+      let openLanes: LaneIndex[] | undefined;
 
       if (mode === 'rooftop') {
         if (!this.inRooftopStretch) {
@@ -2288,39 +2593,52 @@ export class GameLoop {
           this.rooftopStretchCount += 1;
         }
 
-        if (isOscorpIssue5Tunnel) {
-          environmentStyle = 'indoor_tunnel';
-          if (!prevSeg || prevSeg.environmentStyle !== 'indoor_tunnel') {
-            hasBlastDoor = true;
+        if (this.nextSegmentIndex > 0) {
+          const isOscorpIssue5 =
+            !this.isEndless &&
+            this.currentIssue.number === 5 &&
+            dim === 'oscorp_reactor';
+          const cycle: readonly ('rooftop' | 'elevated_overpass' | 'indoor_tunnel' | 'narrow_catwalk')[] =
+            isOscorpIssue5
+              ? ['indoor_tunnel', 'narrow_catwalk', 'elevated_overpass', 'indoor_tunnel', 'rooftop']
+              : ['elevated_overpass', 'indoor_tunnel', 'narrow_catwalk', 'rooftop'];
+          const phaseOffset = this.isEndless ? this.endlessEnvPhase : 0;
+          let picked = cycle[(this.rooftopEnvCycleIndex + phaseOffset) % cycle.length];
+          this.rooftopEnvCycleIndex += 1;
+          if (picked === prevSeg?.environmentStyle) {
+            picked = cycle[(this.rooftopEnvCycleIndex + phaseOffset) % cycle.length];
+            this.rooftopEnvCycleIndex += 1;
           }
-          this.rooftopSegmentsSinceTunnel = 0;
-          this.tunnelSegsRemaining = 0;
-        } else if (this.tunnelSegsRemaining > 0) {
-          environmentStyle = 'indoor_tunnel';
-          this.tunnelSegsRemaining -= 1;
-          if (this.tunnelSegsRemaining === 0) {
-            hasTunnelExitPortal = true;
-          }
-          this.rooftopSegmentsSinceTunnel = 0;
+          environmentStyle = picked;
         } else {
-          const stretchTrigger = this.isEndless
-            ? (this.rooftopStretchCount + this.endlessTunnelPhase) % 3 === 2
-            : this.rooftopStretchCount % 3 === 2;
-          const shouldStartTunnel =
-            this.nextSegmentIndex > 1 &&
-            (stretchTrigger || this.rooftopSegmentsSinceTunnel >= 4);
-          if (shouldStartTunnel) {
-            environmentStyle = 'indoor_tunnel';
-            hasBlastDoor = true;
-            this.tunnelSegsRemaining = 1 + Math.floor(this.rng() * 2);
-            this.rooftopSegmentsSinceTunnel = 0;
-          } else {
-            this.rooftopSegmentsSinceTunnel += 1;
-          }
+          environmentStyle = 'rooftop';
         }
+
+        if (environmentStyle === 'indoor_tunnel') {
+          hasBlastDoor = prevSeg?.environmentStyle !== 'indoor_tunnel';
+          hasGlassRunway = dim === 'oscorp_reactor' || dim === 'nueva_york_2099';
+          this.rooftopSegmentsSinceTunnel = 0;
+        } else if (environmentStyle === 'elevated_overpass') {
+          hasOrangeTankRamp = prevSeg?.environmentStyle !== 'elevated_overpass';
+          this.rooftopSegmentsSinceTunnel += 1;
+        } else if (environmentStyle === 'narrow_catwalk') {
+          const catwalkLanes: readonly LaneIndex[] = [0, -1, 1];
+          openLanes = [catwalkLanes[this.catwalkLaneCycle % catwalkLanes.length]];
+          this.catwalkLaneCycle += 1;
+          hasGlassRunway =
+            dim === 'oscorp_reactor' ||
+            dim === 'earth65_watercolor' ||
+            dim === 'nueva_york_2099';
+          this.rooftopSegmentsSinceTunnel += 1;
+        } else {
+          this.rooftopSegmentsSinceTunnel += 1;
+        }
+      } else if (mode === 'web_swing') {
+        this.inRooftopStretch = false;
+        environmentStyle = 'subway_canyon';
       } else {
         this.inRooftopStretch = false;
-        this.tunnelSegsRemaining = 0;
+        environmentStyle = 'rooftop';
       }
 
       if (
@@ -2333,21 +2651,32 @@ export class GameLoop {
       }
 
       const isIndoorTunnel = environmentStyle === 'indoor_tunnel';
+      const isNarrowCatwalk = environmentStyle === 'narrow_catwalk';
+      const isElevatedOverpass = environmentStyle === 'elevated_overpass';
       const isPortalTransition = Boolean(prevSeg && prevSeg.dimension !== dim);
       const hasGap =
         mode === 'rooftop' &&
         !isIndoorTunnel &&
+        !isNarrowCatwalk &&
+        !isElevatedOverpass &&
         this.nextSegmentIndex > 1 &&
         this.rng() < 0.58;
       const gapLength = hasGap ? 6.5 + this.rng() * 3.0 : undefined;
       const gapStartOffset = hasGap ? length - (gapLength ?? 8) - 10 : undefined;
 
-      // Subtle rooftop elevation changes & occasional ramp launch (kept flat inside enclosed tunnels).
+      // Subtle rooftop elevation changes (kept flat on tunnels, catwalks, and overpasses).
       const startElev = this.currentElevation;
       let endElev = startElev;
-      if (mode === 'rooftop' && !hasGap && !isIndoorTunnel && this.rng() < 0.25) {
+      if (
+        mode === 'rooftop' &&
+        !hasGap &&
+        !isIndoorTunnel &&
+        !isNarrowCatwalk &&
+        !isElevatedOverpass &&
+        this.rng() < 0.25
+      ) {
         endElev = clamp(startElev + (this.rng() < 0.5 ? 1.8 : -1.5), -1.5, 3.2);
-      } else if (mode !== 'rooftop') {
+      } else if (mode !== 'rooftop' || isNarrowCatwalk || isIndoorTunnel || isElevatedOverpass) {
         endElev = 0;
       }
 
@@ -2364,7 +2693,7 @@ export class GameLoop {
         gapLength,
         laneWidth: 2.6,
         roadWidth: 8.4,
-        elevation: startElev,
+        elevation: isNarrowCatwalk || isIndoorTunnel || isElevatedOverpass ? 0 : startElev,
         deckY: endElev,
         propsSeed: Math.floor(this.rng() * 100000),
         hasWebAnchor: mode === 'web_swing',
@@ -2375,6 +2704,9 @@ export class GameLoop {
         environmentStyle,
         hasBlastDoor,
         hasTunnelExitPortal,
+        openLanes,
+        hasGlassRunway,
+        hasOrangeTankRamp,
       };
 
       this.currentElevation = endElev;
@@ -2424,9 +2756,65 @@ export class GameLoop {
     }
   }
 
+  private populateNarrowCatwalkSegment(seg: TrackSegment): void {
+    const activeLane: LaneIndex = seg.openLanes?.[0] ?? 0;
+    const singleLaneKinds: readonly ObstacleKind[] = [
+      'barrier_low',
+      'barrier_high',
+      'block_full',
+      'laser_beam',
+    ];
+    const rowSpacing = Math.max(15.5, 19.5 - this.currentIssue.obstacleDensity * 2.2);
+    let spawnedIso = false;
+    let idx = 0;
+
+    // Lead-in yellow vials guiding the player smoothly onto the active open rail.
+    for (let v = 0; v < 3; v++) {
+      this.pickups.push(
+        this.createPickup('vial', activeLane, seg.startZ + 4 + v * 2.6, seg.deckY + 1.05, seg.id, 1),
+      );
+    }
+
+    for (let z = seg.startZ + 14; z < seg.endZ - 8; z += rowSpacing) {
+      const surfaceY = this.segmentYAt(seg, z);
+      const kind = singleLaneKinds[(idx + Math.floor(this.rng() * singleLaneKinds.length)) % singleLaneKinds.length];
+      this.obstacles.push(this.createObstacle(kind, activeLane, z, surfaceY, seg.id));
+
+      if (kind === 'barrier_low') {
+        this.pickups.push(this.createPickup('vial', activeLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
+        this.pickups.push(this.createPickup('vial', activeLane, z, surfaceY + 2.45, seg.id, 1));
+        this.pickups.push(this.createPickup('vial', activeLane, z + 2.2, surfaceY + 1.65, seg.id, 1));
+      } else if (kind === 'barrier_high' || kind === 'laser_beam') {
+        for (let v = 0; v < 3; v++) {
+          this.pickups.push(this.createPickup('vial', activeLane, z - 2.4 + v * 2.4, surfaceY + 0.55, seg.id, 1));
+        }
+      } else {
+        for (let v = 1; v <= 2; v++) {
+          this.pickups.push(this.createPickup('vial', activeLane, z - v * 2.6, surfaceY + 0.9, seg.id, 1));
+        }
+      }
+
+      if (!spawnedIso && idx === 1) {
+        this.pickups.push(this.createPickup('iso_vial', activeLane, z + 7.5, surfaceY + 1.2, seg.id, 1));
+        spawnedIso = true;
+      }
+      idx += 1;
+    }
+
+    if (!spawnedIso) {
+      this.pickups.push(this.createPickup('iso_vial', activeLane, seg.endZ - 6, seg.deckY + 1.2, seg.id, 1));
+    }
+  }
+
   private populateRooftopSegment(seg: TrackSegment): void {
+    if (seg.environmentStyle === 'narrow_catwalk') {
+      this.populateNarrowCatwalkSegment(seg);
+      return;
+    }
+
     if (seg.environmentStyle === 'indoor_tunnel') {
       const rowSpacing = Math.max(13.5, 18.0 - this.currentIssue.obstacleDensity * 2.6);
+      let spawnedTunnelIso = false;
       for (let z = seg.startZ + 10; z < seg.endZ - 8; z += rowSpacing) {
         this.rowCounter += 1;
         const surfaceY = this.segmentYAt(seg, z);
@@ -2434,6 +2822,10 @@ export class GameLoop {
 
         if (roll < 0.36) {
           this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.45 ? 3 : 2);
+          if (!spawnedTunnelIso) {
+            this.pickups.push(this.createPickup('iso_vial', 0, z + 6.5, surfaceY + 1.2, seg.id, 1));
+            spawnedTunnelIso = true;
+          }
           continue;
         }
 
@@ -2453,6 +2845,10 @@ export class GameLoop {
               this.createPickup('vial', vialLane, z - 2.5 + v * 2.5, surfaceY + 0.55, seg.id, 1),
             );
           }
+          if (!spawnedTunnelIso && seg.hasGlassRunway) {
+            this.pickups.push(this.createPickup('iso_vial', 0, z + 6.0, surfaceY + 1.15, seg.id, 1));
+            spawnedTunnelIso = true;
+          }
           continue;
         }
 
@@ -2465,11 +2861,24 @@ export class GameLoop {
         for (let v = 0; v < 3; v++) {
           this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
         }
-        if (this.rowCounter % 3 === 0) {
+        if (!spawnedTunnelIso && this.rng() < 0.65) {
+          this.pickups.push(this.createPickup('iso_vial', freeLane, z + 5.5, surfaceY + 1.25, seg.id, 1));
+          spawnedTunnelIso = true;
+        } else if (this.rowCounter % 3 === 0) {
           this.spawnPowerUpAt(freeLane, z + 5.5, surfaceY + 1.25, seg.id);
         }
       }
       return;
+    }
+
+    // Elevated overpass fuel-tank ramp reward trail (purple ISO-Vial + yellow arc).
+    if (seg.environmentStyle === 'elevated_overpass') {
+      for (let i = 0; i < 4; i++) {
+        this.pickups.push(
+          this.createPickup('vial', 0, seg.startZ + 5 + i * 2.4, seg.deckY + 1.1 + Math.sin((i / 3) * Math.PI) * 1.1, seg.id, 1),
+        );
+      }
+      this.pickups.push(this.createPickup('iso_vial', 0, seg.startZ + 14.5, seg.deckY + 1.6, seg.id, 1));
     }
 
     const gapStartZ = seg.hasGap && seg.gapStartOffset !== undefined
@@ -2495,7 +2904,8 @@ export class GameLoop {
 
     // 2. Iconic obstacle rows before any gap.
     const rowSpacing = Math.max(12.5, 19 - this.currentIssue.obstacleDensity * 3.8);
-    for (let z = seg.startZ + 9; z < Math.min(seg.endZ - 8, gapStartZ - 5); z += rowSpacing) {
+    const startOffset = seg.environmentStyle === 'elevated_overpass' ? 20 : 9;
+    for (let z = seg.startZ + startOffset; z < Math.min(seg.endZ - 8, gapStartZ - 5); z += rowSpacing) {
       this.rowCounter += 1;
       const surfaceY = this.segmentYAt(seg, z);
       const roll = this.rng();
@@ -2546,9 +2956,12 @@ export class GameLoop {
         this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
       }
 
-      // Balanced power-up or ISO-8 spawn every ~3-4 rows.
+      // Balanced power-up, Purple ISO-Vial, or ISO-8 spawn every ~3 rows.
       if (this.rowCounter % 3 === 0) {
-        if (this.rng() < 0.2) {
+        const rewardRoll = this.rng();
+        if (rewardRoll < 0.25) {
+          this.pickups.push(this.createPickup('iso_vial', freeLane, z + 6, surfaceY + 1.25, seg.id, 1));
+        } else if (rewardRoll < 0.42) {
           this.pickups.push(this.createPickup('iso8', freeLane, z + 6, surfaceY + 1.25, seg.id, 1));
         } else {
           this.spawnPowerUpAt(freeLane, z + 6, surfaceY + 1.25, seg.id);
@@ -2563,27 +2976,38 @@ export class GameLoop {
   }
 
   private populateWebSwingSegment(seg: TrackSegment): void {
-    // Chain of Golden Swing Rings arcing across the skyscraper canyon at reachable 3.8-6.0m height!
-    const ringCount = 3;
+    // Chain of Golden Swing Rings arcing across the subway canyon at reachable 3.8-6.0m height!
+    const ringCount = Math.max(3, Math.floor((seg.length - 16) / 18));
     for (let i = 0; i < ringCount; i++) {
       const z = seg.startZ + 12 + i * 18;
+      if (z >= seg.endZ - 6) break;
       const lane = pickRandom(this.rng, [-1, 0, 1] as const);
-      const y = i % 2 === 0 ? 5.2 + this.rng() * 0.8 : 3.8 + this.rng() * 0.9;
-      const ring = this.createPickup('golden_ring', lane, z, y, seg.id, 1);
+      const ringY = i % 2 === 0 ? 5.2 + this.rng() * 0.8 : 3.8 + this.rng() * 0.9;
+      const ring = this.createPickup('golden_ring', lane, z, ringY, seg.id, 1);
       ring.ringRadius = 2.65;
       this.pickups.push(ring);
 
       // Lead-in vial arc toward each Golden Ring.
       for (let k = 1; k <= 3; k++) {
-        this.pickups.push(this.createPickup('vial', lane, z - k * 3.0, y - 0.6 + Math.sin(k * 0.7) * 0.7, seg.id, 1));
+        this.pickups.push(this.createPickup('vial', lane, z - k * 3.0, ringY - 0.6 + Math.sin(k * 0.7) * 0.7, seg.id, 1));
       }
 
-      // Occasional mid-air drone hazard offset away from the ring (4.2-5.8m).
-      if (this.rng() < 0.55) {
-        const hazardLane: LaneIndex = lane === 0 ? 1 : 0;
-        const drone = this.createObstacle('drone_hover', hazardLane, z + 8, 0, seg.id);
-        drone.y = 4.2 + this.rng() * 1.6;
-        this.obstacles.push(drone);
+      // Rewarding Purple ISO-Vial perched at Golden Ring peaks!
+      if (i % 2 === 0 && !this.tutorialActive) {
+        this.pickups.push(this.createPickup('iso_vial', lane, z + 2.0, ringY + 0.2, seg.id, 1));
+      }
+
+      // Fairer hover drones: lower spawn rate (0.28), spaced 18-22m past the ring,
+      // strictly offset away from the ring lane AND offset vertically for clean sightlines.
+      if (!this.tutorialActive && this.rng() < 0.28) {
+        const droneZ = z + 18 + Math.floor(this.rng() * 5);
+        if (droneZ < seg.endZ - 5) {
+          const offsetLanes = ([-1, 0, 1] as const).filter((l) => l !== lane);
+          const hazardLane = pickRandom(this.rng, offsetLanes);
+          const drone = this.createObstacle('drone_hover', hazardLane, droneZ, 0, seg.id);
+          drone.y = ringY > 5.0 ? 3.2 : 6.1;
+          this.obstacles.push(drone);
+        }
       }
     }
   }

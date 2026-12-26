@@ -112,6 +112,7 @@ export type ClipName = PlayableClipName | VillainBossClipName;
 /** Character IDs matching exported GLB filenames under `./models/<id>.glb`. */
 export const CHARACTER_IDS = [
   'miles_morales',
+  'classic_spiderman',
   'spider-gwen',
   'indian_spiderman',
   'spiderman_noir',
@@ -293,8 +294,24 @@ export interface HudSnapshot {
   activeDimensionHop?: string;
   modeBanner?: string;
   milestoneBanner?: string;
+  heroReady?: boolean;
+  isoCharge?: number;
+  isoChargeMax?: number;
+  overdriveRemainingSec?: number;
+  comboTag?: string;
+  activeOpenLanes?: LaneIndex[];
+  tutorialStep?: TutorialStepInfo | null;
   audioMuted: boolean;
   elapsedSec: number;
+}
+
+export interface TutorialStepInfo {
+  index: number;
+  total: number;
+  title: string;
+  desktopHint: string;
+  mobileHint: string;
+  action: 'dodge' | 'jump' | 'slide' | 'iso' | 'swing' | 'complete';
 }
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
@@ -331,6 +348,7 @@ export interface SaveData {
   bestScores: Record<number, number>;
   bestEndlessScore: number;
   sandboxUnlockAll: boolean;
+  tutorialCompleted?: boolean;
   settings: GameSettings;
   stats: GameStats;
   createdAt: number;
@@ -509,9 +527,17 @@ export interface TrackSegment {
   isPortalEntry?: boolean;
   isPortalExit?: boolean;
   portalTargetDimension?: DimensionId;
-  environmentStyle?: 'rooftop' | 'indoor_tunnel';
+  environmentStyle?:
+    | 'rooftop'
+    | 'indoor_tunnel'
+    | 'narrow_catwalk'
+    | 'elevated_overpass'
+    | 'subway_canyon';
   hasBlastDoor?: boolean;
   hasTunnelExitPortal?: boolean;
+  openLanes?: LaneIndex[];
+  hasGlassRunway?: boolean;
+  hasOrangeTankRamp?: boolean;
 }
 
 export type ObstacleKind =
@@ -563,6 +589,7 @@ export type PickupKind =
   | 'vial'
   | 'vial_cluster'
   | 'iso8'
+  | 'iso_vial'
   | 'shield'
   | 'gauntlets'
   | 'magnet'

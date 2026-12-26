@@ -778,22 +778,23 @@ export class RendererManager {
         break;
       }
       case 'web_swing': {
-        const backDist = THREE.MathUtils.lerp(9.6, 11.8, portrait);
-        const heightOff = THREE.MathUtils.lerp(3.8, 4.9, portrait);
+        const sideOffset = THREE.MathUtils.lerp(4.0, 2.6, portrait);
+        const backDist = THREE.MathUtils.lerp(7.2, 9.2, portrait);
+        const heightOff = THREE.MathUtils.lerp(1.4, 2.2, portrait);
         this.desiredCamPos.set(
-          px * 0.68 + Math.sin(t * 1.4) * 0.35,
-          py + heightOff + airH * 0.15,
+          px * 0.55 + sideOffset,
+          py + heightOff + airH * 0.08,
           pz - fSign * backDist,
         );
         this.desiredLookAt.set(
-          px * 0.45,
-          py + 1.6,
-          pz + fSign * 14,
+          px * 0.45 - 0.65,
+          py + 1.15,
+          pz + fSign * 14.5,
         );
-        targetFov = THREE.MathUtils.lerp(60, 72, portrait) + speedRatio * 4;
-        targetRoll = -laneNorm * 0.055;
-        smoothPosRate = 6.5;
-        smoothLookRate = 9.0;
+        targetFov = THREE.MathUtils.lerp(60, 70, portrait);
+        targetRoll = -0.055 - laneNorm * 0.04;
+        smoothPosRate = 6.2;
+        smoothLookRate = 8.8;
         break;
       }
       case 'wall_crawl': {

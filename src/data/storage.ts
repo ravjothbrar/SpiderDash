@@ -7,7 +7,7 @@ export const SAVE_KEY = 'spiderdash_save_v1';
 
 export const SAVE_VERSION = 1;
 
-export const MAX_SQUAD_SIZE = 3;
+export const MAX_SQUAD_SIZE = 1;
 
 export const DEFAULT_SETTINGS: GameSettings = {
   muted: false,
@@ -36,20 +36,22 @@ function cloneSave(save: SaveData): SaveData {
     issueStars: { ...save.issueStars },
     defeatedBosses: [...save.defeatedBosses],
     bestScores: { ...save.bestScores },
+    tutorialCompleted: save.tutorialCompleted === true,
     settings: { ...save.settings },
     stats: { ...save.stats },
   };
 }
 
-/** Creates a fresh default save with starter Miles Morales, 100 Vials, and 5 ISO-8. */
+/** Creates a fresh default save with starter Miles Morales & Classic Spider-Man, 100 Vials, and 5 ISO-8. */
 export function createDefaultSave(now = Date.now()): SaveData {
   return {
     version: SAVE_VERSION,
     vials: 100,
     iso8: 5,
-    unlockedCharacters: ['miles_morales'],
+    unlockedCharacters: ['miles_morales', 'classic_spiderman'],
     characterLevels: {
       miles_morales: 1,
+      classic_spiderman: 1,
     },
     activeSquad: ['miles_morales'],
     issueStars: {},
@@ -58,6 +60,7 @@ export function createDefaultSave(now = Date.now()): SaveData {
     bestScores: {},
     bestEndlessScore: 0,
     sandboxUnlockAll: false,
+    tutorialCompleted: false,
     settings: { ...DEFAULT_SETTINGS },
     stats: {
       totalRuns: 0,
@@ -79,7 +82,7 @@ function migrateSave(raw: unknown): SaveData {
   }
   const obj = raw as Record<string, unknown>;
 
-  const unlockedSet = new Set<CharacterId>(['miles_morales']);
+  const unlockedSet = new Set<CharacterId>(['miles_morales', 'classic_spiderman']);
   if (Array.isArray(obj.unlockedCharacters)) {
     for (const entry of obj.unlockedCharacters) {
       if (isValidCharacterId(entry)) {
@@ -97,7 +100,10 @@ function migrateSave(raw: unknown): SaveData {
     }
   }
 
-  const characterLevels: Partial<Record<CharacterId, number>> = { miles_morales: 1 };
+  const characterLevels: Partial<Record<CharacterId, number>> = {
+    miles_morales: 1,
+    classic_spiderman: 1,
+  };
   if (obj.characterLevels && typeof obj.characterLevels === 'object') {
     for (const [key, val] of Object.entries(obj.characterLevels as Record<string, unknown>)) {
       if (isValidCharacterId(key) && typeof val === 'number' && Number.isFinite(val)) {
@@ -199,6 +205,7 @@ function migrateSave(raw: unknown): SaveData {
         ? Math.max(0, Math.floor(obj.bestEndlessScore))
         : 0,
     sandboxUnlockAll,
+    tutorialCompleted: obj.tutorialCompleted === true,
     settings,
     stats: {
       totalRuns: readStat('totalRuns'),
@@ -297,10 +304,8 @@ export function getCharacterMultiplier(save: SaveData, id: CharacterId): number 
 }
 
 export function getSquadMultiplier(save: SaveData): number {
-  const squad = save.activeSquad.length > 0 ? save.activeSquad : ['miles_morales' as CharacterId];
-  const sum = squad.reduce((acc, id) => acc + getCharacterMultiplier(save, id), 0);
-  const synergyBonus = squad.length >= 3 ? 0.35 : squad.length === 2 ? 0.15 : 0;
-  return Number((sum + synergyBonus).toFixed(2));
+  const activeId: CharacterId = save.activeSquad[0] ?? 'miles_morales';
+  return getCharacterMultiplier(save, activeId);
 }
 
 /** Returns vial cost for upgrading from `level` to `level + 1` (using a generic baseline). */
@@ -315,10 +320,8 @@ export function unlockAllSandbox(save: SaveData, enabled: boolean): SaveData {
   const next = cloneSave(save);
   next.sandboxUnlockAll = enabled;
   if (!enabled) {
-    next.activeSquad = next.activeSquad.filter((id) => next.unlockedCharacters.includes(id));
-    if (next.activeSquad.length === 0) {
-      next.activeSquad = ['miles_morales'];
-    }
+    const valid = next.activeSquad.filter((id) => next.unlockedCharacters.includes(id));
+    next.activeSquad = valid.length > 0 ? [valid[0]] : ['miles_morales'];
   }
   next.updatedAt = Date.now();
   return next;
@@ -467,19 +470,22 @@ export function unlockHero(
   return { save: next, ok: true };
 }
 
-export function setSquad(save: SaveData, ids: CharacterId[]): SaveData {
-  const unique: CharacterId[] = [];
-  for (const id of ids) {
-    if (
-      isCharacterUnlocked(save, id) &&
-      !unique.includes(id) &&
-      unique.length < MAX_SQUAD_SIZE
-    ) {
-      unique.push(id);
-    }
+/** Equips a single unlocked character as active and persists via `saveSave`. */
+export function setActiveCharacter(save: SaveData, id: CharacterId): SaveData {
+  if (!isCharacterUnlocked(save, id)) {
+    return save;
   }
   const next = cloneSave(save);
-  next.activeSquad = unique.length > 0 ? unique : ['miles_morales'];
+  next.activeSquad = [id];
+  next.updatedAt = Date.now();
+  saveSave(next);
+  return next;
+}
+
+export function setSquad(save: SaveData, ids: CharacterId[]): SaveData {
+  const firstUnlocked = ids.find((id) => isCharacterUnlocked(save, id));
+  const next = cloneSave(save);
+  next.activeSquad = [firstUnlocked ?? 'miles_morales'];
   next.updatedAt = Date.now();
   return next;
 }
@@ -493,6 +499,13 @@ export function updateSettings(save: SaveData, partial: Partial<GameSettings>): 
     musicVolume: clamp(partial.musicVolume ?? next.settings.musicVolume, 0, 1),
     touchSensitivity: clamp(partial.touchSensitivity ?? next.settings.touchSensitivity, 0.5, 2),
   };
+  next.updatedAt = Date.now();
+  return next;
+}
+
+export function setTutorialCompleted(save: SaveData, completed: boolean): SaveData {
+  const next = cloneSave(save);
+  next.tutorialCompleted = completed;
   next.updatedAt = Date.now();
   return next;
 }

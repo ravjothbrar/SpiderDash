@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { HERO_IDS, VILLAIN_IDS } from '../../src/data/characters';
 import { ISSUES } from '../../src/data/issues';
 import {
+  MAX_SQUAD_SIZE,
   SAVE_KEY,
   SAVE_VERSION,
   addCurrency,
@@ -13,6 +14,7 @@ import {
   isIssueUnlocked,
   loadSave,
   recordBossDefeat,
+  setActiveCharacter,
   setSquad,
   unlockAllSandbox,
   unlockHero,
@@ -52,17 +54,20 @@ describe('storage.ts', () => {
     return store;
   }
 
-  it('creates default starter save with miles_morales', () => {
+  it('creates default starter save with miles_morales and classic_spiderman', () => {
     const save = createDefaultSave(12345);
     expect(save.version).toBe(SAVE_VERSION);
-    expect(save.unlockedCharacters).toEqual(['miles_morales']);
+    expect(save.unlockedCharacters).toEqual(['miles_morales', 'classic_spiderman']);
     expect(save.activeSquad).toEqual(['miles_morales']);
     expect(save.characterLevels.miles_morales).toBe(1);
+    expect(save.characterLevels.classic_spiderman).toBe(1);
+    expect(save.tutorialCompleted).toBe(false);
     expect(save.vials).toBe(100);
     expect(save.iso8).toBe(5);
     expect(save.highestUnlockedIssue).toBe(1);
     expect(save.sandboxUnlockAll).toBe(false);
     expect(isCharacterUnlocked(save, 'miles_morales')).toBe(true);
+    expect(isCharacterUnlocked(save, 'classic_spiderman')).toBe(true);
     expect(isCharacterUnlocked(save, 'spider-gwen')).toBe(false);
     expect(isIssueUnlocked(save, 1)).toBe(true);
     expect(isIssueUnlocked(save, 2)).toBe(false);
@@ -70,7 +75,7 @@ describe('storage.ts', () => {
 
   it('safely migrates corrupted, missing, or out-of-range persisted saves', () => {
     installMockStorage('{not valid json');
-    expect(loadSave().unlockedCharacters).toEqual(['miles_morales']);
+    expect(loadSave().unlockedCharacters).toEqual(['miles_morales', 'classic_spiderman']);
 
     installMockStorage(
       JSON.stringify({
@@ -89,8 +94,9 @@ describe('storage.ts', () => {
     const migrated = loadSave();
     expect(migrated.vials).toBe(0);
     expect(migrated.iso8).toBe(5); // default when invalid type
-    expect(migrated.unlockedCharacters).toEqual(['miles_morales', 'spider-gwen']);
+    expect(migrated.unlockedCharacters).toEqual(['miles_morales', 'classic_spiderman', 'spider-gwen']);
     expect(migrated.characterLevels.miles_morales).toBe(10);
+    expect(migrated.characterLevels.classic_spiderman).toBe(1);
     expect(migrated.characterLevels['spider-gwen']).toBe(1);
     expect(migrated.activeSquad).toEqual(['miles_morales']); // locked entries stripped
     expect(migrated.issueStars).toEqual({ 1: 3, 2: 2 });
@@ -133,7 +139,20 @@ describe('storage.ts', () => {
     expect(upgradeCharacter(save, 'spider-gwen').ok).toBe(false);
   });
 
-  it('stacks squad multipliers with synergy bonuses (+0.15 for 2, +0.35 for 3)', () => {
+  it('clamps legacy multi-slot saves to a single valid unlocked character and enforces MAX_SQUAD_SIZE === 1', () => {
+    expect(MAX_SQUAD_SIZE).toBe(1);
+    installMockStorage(
+      JSON.stringify({
+        unlockedCharacters: ['spider-gwen', 'iron_spider'],
+        activeSquad: ['green_goblin', 'spider-gwen', 'iron_spider'],
+      }),
+    );
+    const migrated = loadSave();
+    expect(migrated.activeSquad).toEqual(['spider-gwen']);
+  });
+
+  it('equips a single active character via setActiveCharacter and persists without synergy bonus', () => {
+    const store = installMockStorage();
     let save = addCurrency(createDefaultSave(), 5000, 0);
     save = unlockHero(save, 'spider-gwen').save;
     save = unlockHero(save, 'iron_spider').save;
@@ -142,20 +161,31 @@ describe('storage.ts', () => {
     const m2 = getCharacterMultiplier(save, 'spider-gwen'); // 1.25
     const m3 = getCharacterMultiplier(save, 'iron_spider'); // 1.65
 
-    save = setSquad(save, ['miles_morales']);
+    // Locked character leaves save unchanged.
+    const unchanged = setActiveCharacter(save, 'green_goblin');
+    expect(unchanged).toBe(save);
+    expect(unchanged.activeSquad).toEqual(['miles_morales']);
+
+    // Equip unlocked character persists via localStorage.
+    save = setActiveCharacter(save, 'spider-gwen');
+    expect(save.activeSquad).toEqual(['spider-gwen']);
+    expect(getSquadMultiplier(save)).toBeCloseTo(m2, 2);
+    expect(JSON.parse(store.get(SAVE_KEY) ?? '{}').activeSquad).toEqual(['spider-gwen']);
+
+    // Legacy setSquad clamps strictly to the first unlocked character with zero synergy bonus.
+    save = setSquad(save, ['miles_morales', 'spider-gwen', 'iron_spider']);
+    expect(save.activeSquad).toEqual(['miles_morales']);
     expect(getSquadMultiplier(save)).toBeCloseTo(m1, 2);
 
-    save = setSquad(save, ['miles_morales', 'spider-gwen']);
-    expect(getSquadMultiplier(save)).toBeCloseTo(m1 + m2 + 0.15, 2);
-
-    save = setSquad(save, ['miles_morales', 'spider-gwen', 'iron_spider']);
-    expect(getSquadMultiplier(save)).toBeCloseTo(m1 + m2 + m3 + 0.35, 2);
+    save = setSquad(save, ['green_goblin', 'iron_spider', 'spider-gwen']);
+    expect(save.activeSquad).toEqual(['iron_spider']);
+    expect(getSquadMultiplier(save)).toBeCloseTo(m3, 2);
   });
 
   it('toggles unlockAllSandbox(true/false) and keeps permanent recordBossDefeat unlocks', () => {
     let save = createDefaultSave();
     save = unlockAllSandbox(save, true);
-    expect(HERO_IDS.length).toBe(5);
+    expect(HERO_IDS.length).toBe(6);
     expect(VILLAIN_IDS.length).toBe(4);
     for (const id of CHARACTER_IDS) {
       expect(isCharacterUnlocked(save, id)).toBe(true);
@@ -164,17 +194,24 @@ describe('storage.ts', () => {
       expect(isIssueUnlocked(save, issue.number)).toBe(true);
     }
 
-    // Equip unlocked villains while sandbox is ON, then permanently defeat green_goblin only.
+    // Equip unlocked villain while sandbox is ON, then permanently defeat green_goblin only.
     save = setSquad(save, ['green_goblin', 'doc_ock']);
+    expect(save.activeSquad).toEqual(['green_goblin']);
     save = recordBossDefeat(save, 'green_goblin');
 
-    // Disable sandbox -> green_goblin stays unlocked & in squad; doc_ock is removed!
+    // Disable sandbox -> green_goblin stays unlocked & equipped!
     save = unlockAllSandbox(save, false);
     expect(isCharacterUnlocked(save, 'green_goblin')).toBe(true);
     expect(isCharacterUnlocked(save, 'doc_ock')).toBe(false);
     expect(save.activeSquad).toEqual(['green_goblin']);
     expect(isIssueUnlocked(save, 1)).toBe(true);
     expect(isIssueUnlocked(save, 2)).toBe(false);
+
+    // Equipping un-defeated doc_ock while sandbox is ON then disabling falls back to miles_morales.
+    save = unlockAllSandbox(save, true);
+    save = setActiveCharacter(save, 'doc_ock');
+    save = unlockAllSandbox(save, false);
+    expect(save.activeSquad).toEqual(['miles_morales']);
   });
 });
 
@@ -234,14 +271,16 @@ describe('GameLoop', () => {
 
     loop.startUnlimited('brooklyn_sunset', 12345);
     const startSpeed = loop.getHudSnapshot().speed;
-    expect(startSpeed).toBe(17.5);
+    expect(startSpeed).toBe(14.5);
 
-    // Move far ahead -> speed escalates cleanly along the gentler 3600m curve toward 44 m/s.
+    // Move far ahead -> speed escalates smoothly along the gentler 5000m curve toward 34 m/s.
     dbg.setInvulnerable(true);
     dbg.setDistance(2400);
-    loop.step(0.02);
-    expect(loop.getHudSnapshot().speed).toBeGreaterThan(startSpeed + 15);
-    expect(loop.getHudSnapshot().speed).toBeLessThan(44.5);
+    for (let i = 0; i < 120; i++) {
+      loop.step(0.05);
+    }
+    expect(loop.getHudSnapshot().speed).toBeGreaterThan(startSpeed + 6);
+    expect(loop.getHudSnapshot().speed).toBeLessThan(34.5);
 
     // Force boss progression across 2 consecutive endless intervals -> rotates distinct villain IDs.
     const seenBosses: string[] = [];
@@ -264,7 +303,7 @@ describe('GameLoop', () => {
     loop.destroy();
   });
 
-  it('executes 3-Spider Squad tag-in swing transition and KO auto-tag-in', () => {
+  it('runs with strictly 1 active character, ignores tag_swap, and ends run cleanly on KO', () => {
     let save = unlockAllSandbox(createDefaultSave(), true);
     save = setSquad(save, ['miles_morales', 'spider-gwen', 'iron_spider']);
 
@@ -280,23 +319,23 @@ describe('GameLoop', () => {
     });
 
     loop.startStoryIssue(1);
-    expect(loop.getHudSnapshot().activeCharacterId).toBe('miles_morales');
-    expect(loop.getHudSnapshot().canTagSwap).toBe(true);
+    const snap = loop.getHudSnapshot();
+    expect(snap.activeCharacterId).toBe('miles_morales');
+    expect(snap.squad).toHaveLength(1);
+    expect(snap.canTagSwap).toBe(false);
 
-    // Manual tag-in starts 1.1s swing transition.
-    expect(loop.triggerTagSwap()).toBe(true);
-    expect(loop.getHudSnapshot().screen).toBe('tag_in');
-    expect(loop.getActiveClip()).toBe('tag_in');
-    expect(tagIns).toEqual([['miles_morales', 'spider-gwen']]);
-
-    // Step through 1.1s transition (clamped dt=0.05s per step).
-    for (let i = 0; i < 30 && loop.getHudSnapshot().screen === 'tag_in'; i++) {
-      loop.step(0.05);
-    }
+    // tag_swap action and triggerTagSwap() are clean no-ops.
+    expect(loop.triggerTagSwap()).toBe(false);
+    loop.getDebugHooks().sendInput('tag_swap');
+    loop.step(0.05);
     expect(loop.getHudSnapshot().screen).toBe('playing');
-    expect(loop.getHudSnapshot().activeCharacterId).toBe('spider-gwen');
-    expect(loop.getHudSnapshot().invulnerable).toBe(true);
-    expect(loop.getHudSnapshot().canTagSwap).toBe(false); // 8s cooldown active
+    expect(loop.getHudSnapshot().activeCharacterId).toBe('miles_morales');
+    expect(tagIns).toEqual([]);
+
+    // Active character KO transitions cleanly to gameover with readable defeat reason.
+    loop.getDebugHooks().triggerGameOver('barrier_low');
+    expect(loop.getHudSnapshot().screen).toBe('gameover');
+    expect(formatDefeatReason(loop.getHudSnapshot().defeatReason)).toContain('JUMP');
     loop.destroy();
   });
 
@@ -427,5 +466,106 @@ describe('GameLoop', () => {
       expect(text).not.toContain('_');
       expect(text).toBe(text.toUpperCase());
     }
+  });
+
+  it('includes a single-lane narrow_catwalk shut-off segment in every Story Issue #1-#8', () => {
+    for (const issue of ISSUES) {
+      const loop = new GameLoop({
+        save: unlockAllSandbox(createDefaultSave(), true),
+        persistSave: false,
+        installDebugHooks: false,
+        seed: 100 + issue.number,
+      });
+      loop.startStoryIssue(issue.number);
+      const dbg = loop.getDebugHooks();
+      dbg.setInvulnerable(true);
+      let foundCatwalk = false;
+      for (let d = 0; d <= issue.targetDistance; d += 120) {
+        dbg.setDistance(d);
+        loop.step(0.05);
+        const world = dbg.getWorld();
+        if (world.segments.some((s) => s.environmentStyle === 'narrow_catwalk' && s.openLanes?.length === 1)) {
+          foundCatwalk = true;
+          break;
+        }
+      }
+      expect(foundCatwalk, `Issue #${issue.number} missing single-lane narrow_catwalk`).toBe(true);
+      loop.destroy();
+    }
+  });
+
+  it('triggers 6s ISO Overdrive after collecting 3 glowing Purple ISO-Vials', () => {
+    const loop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 33,
+    });
+    loop.startStoryIssue(1);
+    const dbg = loop.getDebugHooks();
+    dbg.setInvulnerable(true);
+
+    const internal = loop as unknown as {
+      pickups: Array<{
+        id: number;
+        kind: string;
+        lane: -1 | 0 | 1;
+        z: number;
+        y: number;
+        value: number;
+        collected: boolean;
+      }>;
+    };
+    const startZ = dbg.getWorld().distance;
+    for (let i = 0; i < 3; i++) {
+      internal.pickups.push({
+        id: 9000 + i,
+        kind: 'iso_vial',
+        lane: 0,
+        z: startZ + 3 + i * 2.5,
+        y: 1.0,
+        value: 1,
+        collected: false,
+      });
+    }
+
+    for (let t = 0; t < 40; t++) {
+      loop.step(0.05);
+    }
+
+    const snap = loop.getHudSnapshot();
+    expect(snap.iso8).toBeGreaterThanOrEqual(3);
+    expect(snap.overdriveRemainingSec ?? 0).toBeGreaterThan(0);
+    expect(snap.activePowerUps.some((p) => p.type === 'shield')).toBe(true);
+    expect(snap.activePowerUps.some((p) => p.type === 'magnet')).toBe(true);
+    expect(snap.activePowerUps.some((p) => p.type === 'boost2x')).toBe(true);
+    loop.destroy();
+  });
+
+  it('runs the 5-step tutorial and persists tutorialCompleted=true on skipTutorial()', () => {
+    const loop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 21,
+    });
+    loop.startTutorial();
+    expect(loop.getHudSnapshot().tutorialStep?.action).toBe('dodge');
+    expect(loop.getHudSnapshot().tutorialStep?.total).toBe(5);
+
+    const dbg = loop.getDebugHooks();
+    dbg.sendInput('right');
+    loop.step(0.05);
+    expect(loop.getHudSnapshot().tutorialStep?.action).toBe('jump');
+
+    dbg.sendInput('jump');
+    loop.step(0.05);
+    expect(loop.getHudSnapshot().tutorialStep?.action).toBe('slide');
+
+    loop.skipTutorial();
+    expect(loop.getSave().tutorialCompleted).toBe(true);
+    expect(loop.getHudSnapshot().tutorialStep).toBeNull();
+    expect(loop.getHudSnapshot().issueNumber).toBe(1);
+    loop.destroy();
   });
 });

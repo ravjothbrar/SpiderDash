@@ -395,13 +395,13 @@ def compute_landmarks(
         "neck": neck,
         "head": head_base,
         "head_top": head_top,
-        "l_clavicle": (0.04, 0.86, chest[2]),
-        "l_shoulder": (0.145, 0.845, l_sh[2]),
+        "l_clavicle": (0.036, 0.86, chest[2]),
+        "l_shoulder": (0.138, 0.845, l_sh[2]),
         "l_elbow": l_el,
         "l_wrist": l_wr,
         "l_hand_tip": l_ht,
-        "r_clavicle": (-0.04, 0.86, chest[2]),
-        "r_shoulder": (-0.145, 0.845, r_sh[2]),
+        "r_clavicle": (-0.036, 0.86, chest[2]),
+        "r_shoulder": (-0.138, 0.845, r_sh[2]),
         "r_elbow": r_el,
         "r_wrist": r_wr,
         "r_hand_tip": r_ht,
@@ -521,10 +521,10 @@ def make_indian_regions(
     is_rl_low = low_u[inv] & (low_lab[inv] == r_foot_seed)
     is_sash_low = low_u[inv] & (~is_ll_low) & (~is_rl_low) & (np.abs(p[:, 0] - cx) < 0.08)
 
-    # Upper dhoti/hip skirt band [0.455 .. crotch_y+0.04]: split cleanly left/right
-    # except strictly anterior sash bridge (z > 0.074 & centered)
-    is_upper_leg = (~is_head) & (~is_la) & (~is_ra) & (~low_u[inv]) & (p[:, 1] < crotch_y + 0.03)
-    is_sash_up = is_upper_leg & (np.abs(p[:, 0] - cx) < 0.042) & (p[:, 2] > 0.078)
+    # Upper dhoti/hip skirt band [0.455 .. crotch_y+0.042]: split cleanly left/right
+    # except strictly anterior sash bridge (z > 0.078 & centered)
+    is_upper_leg = (~is_head) & (~is_la) & (~is_ra) & (~low_u[inv]) & (p[:, 1] < crotch_y + 0.042)
+    is_sash_up = is_upper_leg & (np.abs(p[:, 0] - cx) < 0.040) & (p[:, 2] > 0.080)
 
     regions[(is_ll_low | (is_upper_leg & (~is_sash_up) & (p[:, 0] >= cx))) & (~is_la) & (~is_ra) & (~is_head)] = "left_leg"
     regions[(is_rl_low | (is_upper_leg & (~is_sash_up) & (p[:, 0] < cx))) & (~is_la) & (~is_ra) & (~is_head)] = "right_leg"
@@ -633,9 +633,10 @@ def build() -> dict[str, Any]:
             landmarks=cur_segs,
             vert_regions_fn=make_indian_regions,
             rigid_part_bones={"PropWebBangle": "PropWebBangle"},
-            smooth_iters=12,
+            smooth_iters=14,
             unfold_pose=unfold,
             realign_after_unfold=True,
+            center_on_hips=True,
             anim_profile={"prop_web_bangle_visible_in_idle_only": True},
             double_sided=False,
             max_tex_size=1024,
@@ -670,7 +671,7 @@ def build() -> dict[str, Any]:
             sp2_rest = np.asarray(info["Spine2_rest_mat"], np.float64)
             to_rest_3 = sp2_rest[:3, :3] @ np.linalg.inv(sp2_pose[:3, :3])
             R_world = _shortest_arc(cur_dir, tgt_dir)
-            s_fit = float(np.clip(tgt_len / cur_len, 0.80, 1.22))
+            s_fit = float(np.clip(tgt_len / cur_len, 0.50, 1.22))
 
             R_sp2_unfold = Rot.from_euler("YXZ", [-8.0, -2.0, 2.0], degrees=True).as_matrix()
             R_prep = R_sp2_unfold.T @ to_rest_3 @ R_world @ to_rest_3.T @ R_sp2_unfold

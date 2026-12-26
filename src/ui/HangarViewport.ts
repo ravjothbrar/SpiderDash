@@ -41,101 +41,128 @@ function setTextureAnisotropy(mat: THREE.MeshStandardMaterial, anisotropy: numbe
   }
 }
 
-function createOutlineMaterial(thickness: number, inkColor: number): THREE.MeshBasicMaterial {
-  const mat = new THREE.MeshBasicMaterial({
-    color: inkColor,
+/**
+ * Computes position-welded smooth vertex normals so inverted-hull comic outlines
+ * never split open along UV seams or poke into eye sockets.
+ */
+function buildSmoothNormalAttribute(geometry: THREE.BufferGeometry): THREE.BufferAttribute {
+  const posAttr = geometry.getAttribute('position');
+  const normAttr = geometry.getAttribute('normal');
+  const count = posAttr.count;
+  const smooth = new Float32Array(count * 3);
+
+  const buckets = new Map<string, [number, number, number]>();
+  const key = (x: number, y: number, z: number): string =>
+    `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+
+  for (let i = 0; i < count; i++) {
+    const k = key(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+    const nx = normAttr ? normAttr.getX(i) : 0;
+    const ny = normAttr ? normAttr.getY(i) : 1;
+    const nz = normAttr ? normAttr.getZ(i) : 0;
+    const acc = buckets.get(k);
+    if (acc) {
+      acc[0] += nx;
+      acc[1] += ny;
+      acc[2] += nz;
+    } else {
+      buckets.set(k, [nx, ny, nz]);
+    }
+  }
+
+  for (let i = 0; i < count; i++) {
+    const k = key(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+    const acc = buckets.get(k) ?? [0, 1, 0];
+    const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+    smooth[i * 3] = acc[0] / len;
+    smooth[i * 3 + 1] = acc[1] / len;
+    smooth[i * 3 + 2] = acc[2] / len;
+  }
+
+  return new THREE.BufferAttribute(smooth, 3);
+}
+
+/** Creates a crisp thin comic inverted-hull ShaderMaterial supporting skinned meshes. */
+function createOutlineMaterial(thickness: number, inkColor = 0x0c0c12): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: true,
+    transparent: false,
+    uniforms: {
+      uColor: { value: new THREE.Color(inkColor) },
+      uThickness: { value: thickness },
+    },
+    vertexShader: /* glsl */ `
+      #include <common>
+      #include <skinning_pars_vertex>
+      attribute vec3 aSmoothNormal;
+      uniform float uThickness;
+      void main() {
+        vec3 objectNormal = dot(aSmoothNormal, aSmoothNormal) > 1e-6 ? normalize(aSmoothNormal) : vec3(0.0);
+        #include <skinbase_vertex>
+        vec3 transformed = position + objectNormal * uThickness;
+        #ifdef USE_SKINNING
+          vec4 skinVertex = bindMatrix * vec4(transformed, 1.0);
+          vec4 skinned = vec4(0.0);
+          skinned += boneMatX * skinVertex * skinWeight.x;
+          skinned += boneMatY * skinVertex * skinWeight.y;
+          skinned += boneMatZ * skinVertex * skinWeight.z;
+          skinned += boneMatW * skinVertex * skinWeight.w;
+          transformed = (bindMatrixInverse * skinned).xyz;
+        #endif
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      void main() {
+        gl_FragColor = vec4(uColor, 1.0);
+      }
+    `,
   });
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uOutlineWidth = { value: thickness };
-    shader.vertexShader = `uniform float uOutlineWidth;\n${shader.vertexShader}`.replace(
-      '#include <begin_vertex>',
-      `#include <begin_vertex>\n  transformed += normalize(objectNormal) * uOutlineWidth;`,
-    );
-  };
-  mat.customProgramCacheKey = () => `sd-hangar-outline-${thickness.toFixed(5)}`;
-  return mat;
 }
 
 function disposeObjectTree(obj: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
   obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
-      const isOutline = child.userData.sdOutline === true;
-      if (!isOutline) {
-        child.geometry.dispose();
+      if (child.geometry) {
+        geometries.add(child.geometry);
       }
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
+        if (!m) continue;
+        materials.add(m);
         if (m instanceof THREE.MeshStandardMaterial) {
-          m.map?.dispose();
-          m.normalMap?.dispose();
-          m.roughnessMap?.dispose();
-          m.metalnessMap?.dispose();
-          m.emissiveMap?.dispose();
-          m.aoMap?.dispose();
+          if (m.map) textures.add(m.map);
+          if (m.normalMap) textures.add(m.normalMap);
+          if (m.roughnessMap) textures.add(m.roughnessMap);
+          if (m.metalnessMap) textures.add(m.metalnessMap);
+          if (m.emissiveMap) textures.add(m.emissiveMap);
+          if (m.aoMap) textures.add(m.aoMap);
         }
-        m.dispose();
       }
     }
   });
+
+  for (const tex of textures) tex.dispose();
+  for (const mat of materials) mat.dispose();
+  for (const geo of geometries) geo.dispose();
 }
 
-function buildPlaceholderFigure(accentHex: string, secondaryHex: string): THREE.Group {
-  const group = new THREE.Group();
-  const accent = new THREE.Color(accentHex);
-  const secondary = new THREE.Color(secondaryHex);
-  const suitMat = new THREE.MeshStandardMaterial({
-    color: secondary,
-    roughness: 0.45,
-    metalness: 0.15,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: accent,
-    roughness: 0.35,
-    metalness: 0.25,
-    emissive: accent,
-    emissiveIntensity: 0.18,
-  });
-
-  const makeLimb = (geo: THREE.BufferGeometry, mat: THREE.Material, y: number, x = 0, z = 0) => {
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = true;
-    group.add(mesh);
-    return mesh;
-  };
-
-  makeLimb(new THREE.CapsuleGeometry(0.105, 0.56, 6, 12), suitMat, 0.43, -0.15);
-  makeLimb(new THREE.CapsuleGeometry(0.105, 0.56, 6, 12), suitMat, 0.43, 0.15);
-  makeLimb(new THREE.CapsuleGeometry(0.22, 0.46, 8, 16), suitMat, 1.12);
-  const chestBand = makeLimb(new THREE.SphereGeometry(0.235, 16, 12), trimMat, 1.32);
-  chestBand.scale.set(1.06, 0.72, 0.94);
-  const armL = makeLimb(new THREE.CapsuleGeometry(0.078, 0.48, 6, 12), trimMat, 1.16, -0.32);
-  armL.rotation.z = -0.14;
-  const armR = makeLimb(new THREE.CapsuleGeometry(0.078, 0.48, 6, 12), trimMat, 1.16, 0.32);
-  armR.rotation.z = 0.14;
-  makeLimb(new THREE.CylinderGeometry(0.08, 0.1, 0.16, 12), suitMat, 1.54);
-  const head = makeLimb(new THREE.SphereGeometry(0.205, 16, 14), trimMat, 1.76);
-  head.scale.set(0.92, 1.08, 0.96);
-
-  // Comic spider-eye lenses
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const eyeGeo = new THREE.SphereGeometry(0.065, 10, 8);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeL.scale.set(1.2, 0.65, 0.4);
-  eyeL.position.set(-0.085, 1.78, 0.19);
-  eyeL.rotation.z = -0.25;
-  const eyeR = eyeL.clone();
-  eyeR.position.x = 0.085;
-  eyeR.rotation.z = 0.25;
-  group.add(eyeL, eyeR);
-
-  return group;
+interface GoblinThrusterFlame {
+  outer: THREE.Mesh;
+  inner: THREE.Mesh;
+  outerMat: THREE.MeshBasicMaterial;
+  innerMat: THREE.MeshBasicMaterial;
+  phase: number;
 }
 
 /**
- * Interactive Three.js 3D Character Showcase for the Hangar screen.
+ * Interactive Three.js 3D Character Showcase for the Characters screen.
  * Preserves V2 GLB textures faithfully (opaque, crisp anisotropy, PMREM studio+sunlit rig)
  * and supports drag-to-orbit, pinch/wheel zoom, turntable toggle, and GLB clip previews.
  */
@@ -159,12 +186,14 @@ export class HangarViewport {
   private activeAction: THREE.AnimationAction | null = null;
   private activeClipName: string | null = null;
   private currentAnimCategory: PreviewAnimCategory = 'idle';
-  private isPlaceholder = false;
+  private goblinFlames: GoblinThrusterFlame[] = [];
 
   private static readonly DEFAULT_YAW = 0.25;
   private static readonly DEFAULT_PITCH = 0.14;
   private static readonly DEFAULT_DISTANCE = 4.2;
 
+  private defaultTargetY = 1.05;
+  private defaultDistance = HangarViewport.DEFAULT_DISTANCE;
   private autoRotate = true;
   private yaw = HangarViewport.DEFAULT_YAW;
   private pitch = HangarViewport.DEFAULT_PITCH;
@@ -357,7 +386,8 @@ export class HangarViewport {
   public resetView(): void {
     this.yaw = HangarViewport.DEFAULT_YAW;
     this.pitch = HangarViewport.DEFAULT_PITCH;
-    this.distance = HangarViewport.DEFAULT_DISTANCE;
+    this.distance = this.defaultDistance;
+    this.target.y = this.defaultTargetY;
     this.updateCameraTransform();
   }
 
@@ -365,6 +395,8 @@ export class HangarViewport {
     const token = ++this.loadToken;
     const def = getCharacterDef(id);
     this.currentAnimCategory = initialAnim;
+    this.defaultTargetY = id === 'green_goblin' ? 1.36 : 1.05;
+    this.defaultDistance = id === 'green_goblin' ? 4.85 : HangarViewport.DEFAULT_DISTANCE;
     this.resetView();
 
     this.pedestalRingMat.color.set(def.accentColor);
@@ -386,7 +418,7 @@ export class HangarViewport {
           disposeObjectTree(gltf.scene);
           return;
         }
-        this.installLoadedModel(gltf, def.accentColor);
+        this.installLoadedModel(gltf, id);
       },
       undefined,
       () => {
@@ -395,24 +427,22 @@ export class HangarViewport {
         }
         this.clearCurrentModel();
         this.resetView();
-        this.currentModel = buildPlaceholderFigure(def.accentColor, def.secondaryColor);
-        this.turntableGroup.add(this.currentModel);
-        this.isPlaceholder = true;
         this.clips = [];
         this.activeClipName = null;
         this.statusCb({
           loading: false,
           hasModel: false,
-          isPlaceholder: true,
+          isPlaceholder: false,
           activeClip: null,
           availableClips: [],
-          message: 'PRE-RIG PREVIEW • GLB NOT YET AVAILABLE',
+          message: `FAILED TO LOAD ${def.shortName.toUpperCase()} 3D MODEL`,
         });
       },
     );
   }
 
   private clearCurrentModel(): void {
+    this.goblinFlames = [];
     if (this.mixer) {
       this.mixer.stopAllAction();
       this.mixer = null;
@@ -425,9 +455,77 @@ export class HangarViewport {
     }
   }
 
-  private installLoadedModel(gltf: GLTF, _accentColor: string): void {
+  private attachGoblinGliderFlames(root: THREE.Object3D): void {
+    let gliderRoot: THREE.Object3D | null = null;
+    root.traverse((obj) => {
+      if (!gliderRoot && obj.name === 'GliderRoot') {
+        gliderRoot = obj;
+      }
+    });
+    if (!gliderRoot) {
+      return;
+    }
+    const targetBone = gliderRoot as THREE.Object3D;
+    // Verified from green_goblin.glb: GliderRoot rest rotation maps +X_local -> -X_char,
+    // +Y_local -> +Z_char (forward), +Z_local -> +Y_char (up), so rearward exhaust points
+    // along local -Y with twin wing vents at [0.389, -0.224, -0.03] and [-0.451, -0.224, -0.03].
+    const ringGeo = new THREE.TorusGeometry(0.068, 0.014, 8, 20);
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2f3a,
+      emissive: 0x1aff3a,
+      emissiveIntensity: 0.42,
+      roughness: 0.35,
+      metalness: 0.72,
+    });
+    const outerGeo = new THREE.ConeGeometry(0.072, 0.52, 12, 1, true);
+    outerGeo.translate(0, 0.26, 0);
+    const innerGeo = new THREE.ConeGeometry(0.036, 0.32, 10);
+    innerGeo.translate(0, 0.16, 0);
+
+    const nozzles: Array<{ pos: [number, number, number]; phase: number }> = [
+      { pos: [0.389, -0.224, -0.03], phase: 0.0 },
+      { pos: [-0.451, -0.224, -0.03], phase: 2.35 },
+    ];
+
+    for (const nozzle of nozzles) {
+      const mount = new THREE.Group();
+      mount.name = 'GoblinGliderThrusterFX';
+      mount.position.set(nozzle.pos[0], nozzle.pos[1], nozzle.pos[2]);
+      mount.rotation.x = Math.PI;
+
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = Math.PI / 2;
+      mount.add(ring);
+
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0x2aff4a,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const innerMat = new THREE.MeshBasicMaterial({
+        color: 0xeaffb8,
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+
+      const outer = new THREE.Mesh(outerGeo, outerMat);
+      outer.position.y = 0;
+      const inner = new THREE.Mesh(innerGeo, innerMat);
+      inner.position.y = 0;
+      mount.add(outer, inner);
+
+      targetBone.add(mount);
+      this.goblinFlames.push({ outer, inner, outerMat, innerMat, phase: nozzle.phase });
+    }
+  }
+
+  private installLoadedModel(gltf: GLTF, id: CharacterId): void {
     this.clearCurrentModel();
-    this.isPlaceholder = false;
 
     const root = gltf.scene;
     const box = new THREE.Box3().setFromObject(root);
@@ -445,9 +543,9 @@ export class HangarViewport {
     scaledBox.getCenter(center);
     root.position.set(-center.x, -scaledBox.min.y, -center.z);
 
-    // Preserve V2 textures 100% faithfully: opaque, crisp anisotropy, subtle comic ink outline
-    const localOutlineWidth = 0.0085 / Math.max(0.01, scale);
-    const outlineMat = createOutlineMaterial(localOutlineWidth, 0x110f1a);
+    // Preserve V2 textures 100% faithfully: opaque, crisp anisotropy, smooth comic ink outline
+    const localOutlineWidth = 0.0042 / Math.max(0.01, scale);
+    const outlineMat = createOutlineMaterial(localOutlineWidth, 0x0c0c12);
     const outlinesToAdd: Array<{ parent: THREE.Object3D; mesh: THREE.Mesh }> = [];
 
     root.traverse((obj) => {
@@ -475,21 +573,28 @@ export class HangarViewport {
         !lowerName.includes('outline') &&
         !lowerName.includes('glow') &&
         !lowerName.includes('fx') &&
-        obj.parent
+        obj.parent &&
+        obj.geometry
       ) {
         try {
+          const oGeo = obj.geometry.clone();
+          oGeo.setAttribute('aSmoothNormal', buildSmoothNormalAttribute(oGeo));
           if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
-            const outline = new THREE.SkinnedMesh(obj.geometry, outlineMat);
+            const outline = new THREE.SkinnedMesh(oGeo, outlineMat);
             outline.bind(obj.skeleton, obj.bindMatrix);
+            outline.position.copy(obj.position);
+            outline.quaternion.copy(obj.quaternion);
+            outline.scale.copy(obj.scale);
             outline.userData.sdOutline = true;
             outline.frustumCulled = false;
             outlinesToAdd.push({ parent: obj.parent, mesh: outline });
           } else {
-            const outline = new THREE.Mesh(obj.geometry, outlineMat);
+            const outline = new THREE.Mesh(oGeo, outlineMat);
             outline.position.copy(obj.position);
-            outline.rotation.copy(obj.rotation);
+            outline.quaternion.copy(obj.quaternion);
             outline.scale.copy(obj.scale);
             outline.userData.sdOutline = true;
+            outline.frustumCulled = false;
             outlinesToAdd.push({ parent: obj.parent, mesh: outline });
           }
         } catch {
@@ -504,6 +609,11 @@ export class HangarViewport {
 
     this.currentModel = root;
     this.turntableGroup.add(root);
+
+    if (id === 'green_goblin') {
+      this.attachGoblinGliderFlames(root);
+    }
+
     this.resetView();
 
     this.clips = gltf.animations ?? [];
@@ -517,16 +627,16 @@ export class HangarViewport {
     this.currentAnimCategory = category;
     const names = this.clips.map((c) => c.name);
 
-    if (this.isPlaceholder || !this.mixer || this.clips.length === 0) {
+    if (!this.mixer || this.clips.length === 0) {
       this.statusCb({
         loading: false,
-        hasModel: !this.isPlaceholder,
-        isPlaceholder: this.isPlaceholder,
+        hasModel: this.currentModel !== null,
+        isPlaceholder: false,
         activeClip: null,
         availableClips: names,
-        message: this.isPlaceholder
-          ? 'PRE-RIG PREVIEW • GLB PENDING'
-          : `POSE PREVIEW: ${category.toUpperCase()}`,
+        message: this.currentModel
+          ? `POSE PREVIEW: ${category.toUpperCase()}`
+          : '3D MODEL UNAVAILABLE',
       });
       return;
     }
@@ -576,12 +686,19 @@ export class HangarViewport {
 
       if (this.mixer) {
         this.mixer.update(dt);
-      } else if (this.currentModel && this.isPlaceholder) {
-        // Gentle stylized fallback pose bob when previewing placeholder
+      }
+
+      if (this.goblinFlames.length > 0) {
         const t = this.clock.elapsedTime;
-        const bob = this.currentAnimCategory === 'jump' ? Math.abs(Math.sin(t * 4)) * 0.32 : Math.sin(t * 2.4) * 0.04;
-        this.currentModel.position.y = bob;
-        this.currentModel.rotation.x = this.currentAnimCategory === 'sprint' ? 0.22 : this.currentAnimCategory === 'swing' ? -0.18 : 0;
+        for (const f of this.goblinFlames) {
+          const fast = Math.sin(t * 36 + f.phase) * 0.16 + Math.sin(t * 61 + f.phase * 1.7) * 0.08;
+          const lenScale = Math.max(0.72, 1.0 + fast);
+          const widthScale = Math.max(0.84, 1.0 - fast * 0.35);
+          f.outer.scale.set(widthScale, lenScale, widthScale);
+          f.inner.scale.set(widthScale * 0.96, Math.max(0.7, 0.98 + fast * 1.15), widthScale * 0.96);
+          f.outerMat.opacity = Math.max(0.55, Math.min(0.92, 0.76 + fast * 0.45));
+          f.innerMat.opacity = Math.max(0.78, Math.min(1.0, 0.92 + fast * 0.35));
+        }
       }
 
       if (this.autoRotate && this.activePointers.size === 0) {

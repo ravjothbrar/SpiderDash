@@ -215,11 +215,14 @@ class RigSpec:
     rigid_part_bones: dict[str, str] | None = None
     chain_part_bones: dict[str, list[str]] | None = None
     smooth_iters: int = 8
+    post_weights_fn: Callable[[Any, Any, list[str], Any, Any], Any] | None = None
     unfold_pose: dict[str, tuple[float, float, float]] | str | None = None
     realign_after_unfold: bool = True
+    center_on_hips: bool = False
     anim_profile: dict[str, Any] = field(default_factory=dict)
     double_sided: bool = False
     max_tex_size: int = 1024
+    albedo_max_tex_size: int | None = None
     albedo_webp_quality: int = 92
     use_lossless_webp_maps: bool = False
     skip_weld_parts: set[str] | None = None
@@ -864,6 +867,7 @@ def compute_region_gated_weights(
     smooth_iters: int = 8,
     max_influences: int = 4,
     falloff_power: float = 4.0,
+    post_weights_fn: Callable[[Any, Any, list[str], Any, Any], Any] | None = None,
 ) -> tuple[list[str], Any]:
     """Compute smooth, region-gated skinning weights (V, B) with zero cross-limb bleeding.
 
@@ -982,6 +986,9 @@ def compute_region_gated_weights(
         w_avg_u = w_sum_u / np.maximum(cnt_u[:, None], 1.0)
         raw_w = w_avg_u[w_inv]
 
+    if post_weights_fn is not None:
+        raw_w = np.asarray(post_weights_fn(p, f, bone_names, raw_w, vert_regions), np.float64)
+
     # Clamp to top max_influences per vertex and strictly renormalize to sum=1.0
     out_w = np.zeros_like(raw_w)
     if nb <= max_influences:
@@ -1046,6 +1053,7 @@ def optimize_glb(
     output_glb: Path | str,
     *,
     max_tex_size: int = 1024,
+    albedo_max_tex_size: int | None = None,
     albedo_webp_quality: int = 92,
     double_sided: bool = False,
     use_lossless_webp_maps: bool = False,
@@ -1054,6 +1062,7 @@ def optimize_glb(
     rig_p = Path(rigged_glb)
     src_p = Path(source_glb)
     out_p = Path(output_glb)
+    alb_target_sz = int(albedo_max_tex_size) if albedo_max_tex_size else int(max_tex_size)
 
     gltf, bin_data = _read_glb_chunks(rig_p)
     src = load_source_glb(src_p)
@@ -1134,7 +1143,7 @@ def optimize_glb(
                 replace_bv_bytes(w_acc["bufferView"], np.ascontiguousarray(w_norm).tobytes())
 
     # 2. Rebuild images & textures directly from ORIGINAL source GLB (sacred visual invariant!)
-    def build_with_encoding(webp_q: int, maps_lossless_webp: bool) -> tuple[dict[str, Any], bytes]:
+    def build_with_encoding(alb_sz: int, nrm_sz: int, orm_sz: int, webp_q: int, maps_lossless_webp: bool) -> tuple[dict[str, Any], bytes]:
         g_copy = json.loads(json.dumps(gltf))
         b_copy = bytearray()
 
@@ -1164,11 +1173,11 @@ def optimize_glb(
         new_textures: list[dict[str, Any]] = []
         used_webp = False
 
-        def add_tex(slot: str, img_fmt: str, q: int = 92, lossless: bool = False) -> int | None:
+        def add_tex(slot: str, img_fmt: str, sz: int, q: int = 92, lossless: bool = False) -> int | None:
             nonlocal used_webp
             if slot not in src.images:
                 return None
-            im_resized = _resize_max(src.images[slot], max_tex_size)
+            im_resized = _resize_max(src.images[slot], sz)
             data, mime = _encode_image_bytes(im_resized, img_fmt, quality=q, lossless=lossless)
             pad = (-len(b_copy)) % 4
             if pad:
@@ -1190,10 +1199,10 @@ def optimize_glb(
             return len(new_textures) - 1
 
         maps_fmt = "WEBP" if maps_lossless_webp else "PNG"
-        t_emissive = add_tex("emissive", "WEBP", q=webp_q, lossless=False)
-        t_normal = add_tex("normal", maps_fmt, lossless=True)
-        t_orm = add_tex("orm", maps_fmt, lossless=True)
-        t_albedo = add_tex("albedo", "WEBP", q=webp_q, lossless=False)
+        t_emissive = add_tex("emissive", "WEBP", max_tex_size, q=webp_q, lossless=False)
+        t_normal = add_tex("normal", maps_fmt, nrm_sz, lossless=True)
+        t_orm = add_tex("orm", maps_fmt, orm_sz, lossless=True)
+        t_albedo = add_tex("albedo", "WEBP", alb_sz, q=webp_q, lossless=False)
 
         # Preserve exact source PBR factors while enforcing OPAQUE and clean doubleSided flag
         src_pbr = src.material.get("pbrMetallicRoughness", {})
@@ -1242,26 +1251,52 @@ def optimize_glb(
         return g_copy, bytes(b_copy)
 
     # First pass: requested encoding (default WebP q=92 albedo/emissive + lossless PNG normal/ORM)
-    attempts = [
-        (albedo_webp_quality, use_lossless_webp_maps),
-        (albedo_webp_quality, True),
-        (88, True),
-        (84, True),
+    attempts: list[tuple[int, int, int, int, bool]] = [
+        (alb_target_sz, max_tex_size, max_tex_size, albedo_webp_quality, use_lossless_webp_maps),
+        (alb_target_sz, max_tex_size, max_tex_size, albedo_webp_quality, True),
     ]
+    if alb_target_sz > max_tex_size:
+        attempts.extend([
+            (alb_target_sz, max_tex_size, max_tex_size, 88, True),
+            # Preserve razor-sharp 1024px normal lines before shrinking normal (ORM varies much more smoothly)
+            (alb_target_sz, max_tex_size, 640, albedo_webp_quality, True),
+            (alb_target_sz, max_tex_size, 512, albedo_webp_quality, True),
+            (alb_target_sz, 832, 832, albedo_webp_quality, True),
+            (alb_target_sz, 768, 768, albedo_webp_quality, True),
+            (alb_target_sz, 768, 768, 88, True),
+            (max_tex_size, max_tex_size, max_tex_size, albedo_webp_quality, True),
+        ])
+    attempts.extend([
+        (max_tex_size, max_tex_size, max_tex_size, 88, True),
+        (max_tex_size, max_tex_size, max_tex_size, 84, True),
+    ])
     chosen_g = None
     chosen_b = None
-    for q, ll_webp in attempts:
-        g_try, b_try = build_with_encoding(q, ll_webp)
+    chosen_desc = None
+    for alb_sz, nrm_sz, orm_sz, q, ll_webp in attempts:
+        g_try, b_try = build_with_encoding(alb_sz, nrm_sz, orm_sz, q, ll_webp)
         # Estimate total GLB size
         js_len = len(json.dumps(g_try, separators=(",", ":")).encode("utf-8"))
         est_bytes = 28 + js_len + len(b_try)
         chosen_g, chosen_b = g_try, b_try
+        chosen_desc = {
+            "albedo_px": alb_sz,
+            "normal_px": nrm_sz,
+            "orm_px": orm_sz,
+            "webp_q": q,
+            "lossless_webp_maps": ll_webp,
+        }
         if est_bytes <= MAX_OUTPUT_BYTES:
             break
 
     assert chosen_g is not None and chosen_b is not None
     _write_glb_chunks(out_p, chosen_g, chosen_b)
-    return {"output": str(out_p), "bytes": out_p.stat().st_size, "size_mb": round(out_p.stat().st_size / (1024 * 1024), 3)}
+    return {
+        "output": str(out_p),
+        "bytes": out_p.stat().st_size,
+        "size_mb": round(out_p.stat().st_size / (1024 * 1024), 3),
+        "encoding": chosen_desc,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1374,6 +1409,7 @@ def run_rig_pipeline(spec: RigSpec) -> dict[str, Any]:
                 vert_regions=v_regs,
                 bone_regions=spec.bone_regions,
                 smooth_iters=spec.smooth_iters,
+                post_weights_fn=spec.post_weights_fn,
             )
             entries = []
             for row in w_mat:
@@ -1399,6 +1435,7 @@ def run_rig_pipeline(spec: RigSpec) -> dict[str, Any]:
         "part_weights": part_weights_payload,
         "unfold_pose": spec.unfold_pose,
         "realign_after_unfold": bool(spec.realign_after_unfold),
+        "center_on_hips": bool(spec.center_on_hips),
         "target_height": float(spec.target_height),
         "anim_profile": anim_prof,
     }
@@ -1406,12 +1443,13 @@ def run_rig_pipeline(spec: RigSpec) -> dict[str, Any]:
     rig_json.write_text(json.dumps(rig_cfg))
     _run_blender("rig", rig_json)
 
-    # Stage 4: Restore crisp 1024px original PBR textures, OPAQUE, tangents, weights, <=4.5 MB
+    # Stage 4: Restore crisp original PBR textures, OPAQUE, tangents, weights, <=4.5 MB
     opt_res = optimize_glb(
         raw_rigged_glb,
         spec.source_glb,
         spec.output_glb,
         max_tex_size=spec.max_tex_size,
+        albedo_max_tex_size=spec.albedo_max_tex_size,
         albedo_webp_quality=spec.albedo_webp_quality,
         double_sided=spec.double_sided,
         use_lossless_webp_maps=spec.use_lossless_webp_maps,
@@ -1481,33 +1519,51 @@ def _bl_decimate(cfg: dict[str, Any]) -> None:
             part_target = max(120, int(round(remaining_budget * (cur_tris / max(unbudgeted_orig, 1)))))
 
         if cur_tris > part_target and part_target > 0:
-            # Inflate head region temporarily so face/mask silhouette preserves extra triangles
+            # Lock head vertices completely untouched when head_inflate_k >= 10.0; otherwise inflate softly
             use_head = k > 1.01 and any((v.co - head_c).length < head_r for v in me.vertices)
-            if use_head:
+            lock_head = use_head and k >= 10.0
+            if lock_head:
+                vg = ob.vertex_groups.new(name="_DecimateAllow")
                 for v in me.vertices:
-                    d = v.co - head_c
-                    r = d.length
-                    if r > 1e-8:
-                        nr = r * k if r < head_r else r + (k - 1.0) * head_r
-                        v.co = head_c + d * (nr / r)
-                me.update()
+                    d = (v.co - head_c).length
+                    if d >= head_r:
+                        vg.add([v.index], 1.0, "REPLACE")
+                mod = ob.modifiers.new("Dec", "DECIMATE")
+                mod.ratio = max(0.02, min(1.0, part_target / float(cur_tris)))
+                mod.delimit = {"UV"}
+                mod.vertex_group = vg.name
+                mod.use_collapse_triangulate = True
+                bpy.ops.object.modifier_apply(modifier="Dec")
+                me = ob.data
+                vg_rm = ob.vertex_groups.get("_DecimateAllow")
+                if vg_rm is not None:
+                    ob.vertex_groups.remove(vg_rm)
+            else:
+                if use_head:
+                    for v in me.vertices:
+                        d = v.co - head_c
+                        r = d.length
+                        if r > 1e-8:
+                            nr = r * k if r < head_r else r + (k - 1.0) * head_r
+                            v.co = head_c + d * (nr / r)
+                    me.update()
 
-            mod = ob.modifiers.new("Dec", "DECIMATE")
-            mod.ratio = max(0.02, min(1.0, part_target / float(cur_tris)))
-            mod.delimit = {"UV"}
-            mod.use_collapse_triangulate = True
-            bpy.ops.object.modifier_apply(modifier="Dec")
-            me = ob.data
+                mod = ob.modifiers.new("Dec", "DECIMATE")
+                mod.ratio = max(0.02, min(1.0, part_target / float(cur_tris)))
+                mod.delimit = {"UV"}
+                mod.use_collapse_triangulate = True
+                bpy.ops.object.modifier_apply(modifier="Dec")
+                me = ob.data
 
-            if use_head:
-                rk = head_r * k
-                for v in me.vertices:
-                    d = v.co - head_c
-                    r = d.length
-                    if r > 1e-8:
-                        nr = r / k if r < rk else r - (k - 1.0) * head_r
-                        v.co = head_c + d * (nr / r)
-                me.update()
+                if use_head:
+                    rk = head_r * k
+                    for v in me.vertices:
+                        d = v.co - head_c
+                        r = d.length
+                        if r > 1e-8:
+                            nr = r / k if r < rk else r - (k - 1.0) * head_r
+                            v.co = head_c + d * (nr / r)
+                    me.update()
 
         # Remove zero-area degenerate slivers left after collapse
         bm = bmesh.new()
@@ -1732,8 +1788,13 @@ def _bl_rig_and_animate(cfg: dict[str, Any]) -> None:
         if cur_h > 1e-4:
             target_h = float(cfg["target_height"])
             s = target_h / cur_h
-            cx = 0.5 * (min(xs) + max(xs))
-            cy = 0.5 * (min(ys) + max(ys))
+            if cfg.get("center_on_hips", False) and "Hips" in arm_data.bones:
+                h_co = arm_data.bones["Hips"].head_local
+                cx = float(h_co.x)
+                cy = float(h_co.y)
+            else:
+                cx = 0.5 * (min(xs) + max(xs))
+                cy = 0.5 * (min(ys) + max(ys))
             z_min = min(zs)
             shift = Vector((-cx, -cy, -z_min))
 

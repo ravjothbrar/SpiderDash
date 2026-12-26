@@ -3,10 +3,10 @@ import { getIssueDef, ISSUES } from '../data/issues';
 import type { CharacterId, HudSnapshot, ObstacleKind } from '../types/game';
 import {
   CharacterEmblem,
-  Iso8Icon,
   PlayIcon,
+  PurpleIsoVialIcon,
   RotateIcon,
-  StarIcon,
+  SpiderMedalIcon,
   VialIcon,
 } from './ComicIcons';
 
@@ -82,7 +82,7 @@ export function RunSummaryModal({
       className="sd-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={isVictory ? 'Issue Complete' : 'Game Over'}
+      aria-label={isVictory ? 'Mission Successful' : 'Game Over'}
     >
       <div className="sd-modal-card sd-summary-card">
         <div className="sd-modal-header sd-summary-header">
@@ -91,19 +91,34 @@ export function RunSummaryModal({
           >
             {issue ? `ISSUE ${issue.issueCode} • ${issue.title.toUpperCase()}` : 'UNLIMITED RUN'}
           </span>
-          <h2
-            className={`sd-modal-title sd-summary-title ${isVictory ? 'is-victory' : 'is-defeat'}`}
-          >
-            {isVictory ? 'VICTORY!' : 'KNOCKED OUT!'}
-          </h2>
+
+          {isVictory ? (
+            <div className="sd-mission-ribbon">
+              <span>MISSION SUCCESSFUL</span>
+            </div>
+          ) : (
+            <h2 className="sd-modal-title sd-summary-title is-defeat">KNOCKED OUT!</h2>
+          )}
+
           {formattedReason && (
             <div className="sd-summary-reason">{formattedReason}</div>
           )}
 
           {issue && (
-            <div className="sd-summary-stars" aria-label={`Earned ${hud.starsEarned} stars`}>
+            <div
+              className={`sd-summary-medals ${isVictory ? 'is-victory' : ''}`}
+              aria-label={`Earned ${hud.starsEarned} of 3 medals`}
+            >
               {[1, 2, 3].map((n) => (
-                <StarIcon key={n} size={36} filled={hud.starsEarned >= n} />
+                <div
+                  key={n}
+                  className={`sd-summary-medal-slot ${n === 2 ? 'is-center' : ''} ${
+                    hud.starsEarned >= n ? 'is-earned' : ''
+                  }`}
+                  style={{ animationDelay: `${(n - 1) * 90}ms` }}
+                >
+                  <SpiderMedalIcon size={n === 2 ? 58 : 48} earned={hud.starsEarned >= n} />
+                </div>
               ))}
             </div>
           )}
@@ -116,7 +131,7 @@ export function RunSummaryModal({
             <div style={{ lineHeight: 1.2 }}>
               <div className="sd-unlock-title">NEW PLAYABLE VILLAIN UNLOCKED!</div>
               <div className="sd-unlock-sub">
-                {unlockedVillain.name} is now playable in Hangar!
+                {unlockedVillain.name} is now playable in Characters!
               </div>
             </div>
           </div>
@@ -157,7 +172,7 @@ export function RunSummaryModal({
             <VialIcon size={22} />+{Math.max(0, Math.floor(vialsEarned)).toLocaleString('en-US')}
           </span>
           <span className="sd-summary-reward-item is-iso">
-            <Iso8Icon size={19} />+{Math.max(0, Math.floor(iso8Earned)).toLocaleString('en-US')}
+            <PurpleIsoVialIcon size={24} />+{Math.max(0, Math.floor(iso8Earned)).toLocaleString('en-US')}
           </span>
         </div>
 
@@ -193,7 +208,7 @@ export function RunSummaryModal({
             className="comic-btn comic-btn-blue"
             onClick={onOpenHangar}
           >
-            <span>HANGAR</span>
+            <span>CHARACTERS</span>
           </button>
           <button
             type="button"

@@ -425,7 +425,7 @@ describe('PhysicsController', () => {
     const roofSeg = makeSegment({ id: 2, startZ: 20, length: 40, endZ: 60, mode: 'rooftop', deckY: 1.5 });
 
     const phys = new PhysicsController();
-    phys.setPosition(19.7, 0, 0);
+    phys.setPosition(19.4, 0, 0);
     // Prime into wall_crawl on seg 1.
     phys.step(stepInput({ segments: [wallSeg, roofSeg], targetSpeed: 10 }));
     expect(phys.getState().runMode).toBe('wall_crawl');
@@ -468,23 +468,31 @@ describe('PhysicsController', () => {
     expect(phys.getState().runMode).toBe('free_fall');
   });
 
-  it('produces a snappy realistic jump arc (~1.7-2.3m peak, ~0.48-0.65s airtime)', () => {
+  it('produces a longer symmetric jump arc (~2.4-2.9m peak, ~0.70-0.78s airtime, even up/down)', () => {
     const phys = new PhysicsController();
     let maxY = 0;
+    let apexTick = 0;
     let ticks = 0;
-    phys.step(stepInput({ jump: true, holdActive: true }));
+    phys.step(stepInput({ jump: true, holdActive: false }));
     ticks++;
-    maxY = Math.max(maxY, phys.getState().y);
+    maxY = phys.getState().y;
+    apexTick = ticks;
     while (phys.getState().isAirborne && ticks < 120) {
-      phys.step(stepInput({ holdActive: true }));
+      phys.step(stepInput({ holdActive: false }));
       ticks++;
-      maxY = Math.max(maxY, phys.getState().y);
+      if (phys.getState().y > maxY) {
+        maxY = phys.getState().y;
+        apexTick = ticks;
+      }
     }
     const airtime = ticks * DT;
-    expect(maxY).toBeGreaterThanOrEqual(1.7);
-    expect(maxY).toBeLessThanOrEqual(2.3);
-    expect(airtime).toBeGreaterThanOrEqual(0.48);
-    expect(airtime).toBeLessThanOrEqual(0.65);
+    const ascentSec = apexTick * DT;
+    const descentSec = (ticks - apexTick) * DT;
+    expect(maxY).toBeGreaterThanOrEqual(2.4);
+    expect(maxY).toBeLessThanOrEqual(2.9);
+    expect(airtime).toBeGreaterThanOrEqual(0.68);
+    expect(airtime).toBeLessThanOrEqual(0.8);
+    expect(Math.abs(ascentSec - descentSec)).toBeLessThanOrEqual(0.05);
   });
 
   it('slides cleanly under barrier_high without damage and emits slide_clear', () => {
@@ -577,21 +585,45 @@ describe('PhysicsController', () => {
     expect(phys.getState().isFlipping).toBe(false);
   });
 
-  it('eases in speed on mode entry (< 0.8x initially, ramping to 1.0x over ~2.4s)', () => {
+  it('damps speed smoothly across mode transitions with zero abrupt single-frame jumps', () => {
     const fallSeg = makeSegment({ id: 11, startZ: 0, length: 200, endZ: 200, mode: 'free_fall', deckY: 0 });
     const phys = new PhysicsController();
-    const startEvt = phys.step(stepInput({ segments: [fallSeg], targetSpeed: 20 }));
-    expect(startEvt.some((e) => e.type === 'mode_change' && e.mode === 'free_fall')).toBe(true);
-    // Advance one more tick so the newly entered mode's ease-in multiplier drives speed.
-    phys.step(stepInput({ segments: [fallSeg], targetSpeed: 20 }));
-    // Initial free_fall speed = 20 * 0.85 * 0.65 ≈ 11.05 (< 16.0)
-    const entrySpeed = phys.getState().speed;
-    expect(entrySpeed).toBeLessThan(20 * 0.8);
-    // Advance 2.6 seconds -> speed settles at free_fall steady pace (~17.0 m/s).
-    for (let i = 0; i < Math.ceil(2.6 / DT); i++) {
-      phys.step(stepInput({ segments: [fallSeg], targetSpeed: 20 }));
+    phys.reset('brooklyn_sunset', 16.0);
+    let prevSpeed = phys.getState().speed;
+    let maxFrameDelta = 0;
+
+    for (let i = 0; i < Math.ceil(4.0 / DT); i++) {
+      phys.step(stepInput({ segments: [fallSeg], targetSpeed: 16.0 }));
+      const s = phys.getState().speed;
+      maxFrameDelta = Math.max(maxFrameDelta, Math.abs(s - prevSpeed));
+      prevSpeed = s;
     }
-    expect(phys.getState().speed).toBeGreaterThan(entrySpeed + 4.5);
-    expect(phys.getState().speed).toBeCloseTo(20 * 0.85, 1);
+
+    // No single frame ever snaps wildly (well under 5% of base speed per 60 Hz tick).
+    expect(maxFrameDelta).toBeLessThan(16.0 * 0.05);
+    // Smoothly settles near free_fall target speed (16.0 * 0.92 = 14.72).
+    expect(phys.getState().speed).toBeCloseTo(16.0 * 0.92, 1);
+  });
+
+  it('auto-funnels and clamps lane switches inside single-lane narrow_catwalk segments', () => {
+    const catwalkSeg = makeSegment({
+      id: 12,
+      startZ: 0,
+      length: 60,
+      endZ: 60,
+      mode: 'rooftop',
+      environmentStyle: 'narrow_catwalk',
+      openLanes: [0],
+    });
+    const phys = new PhysicsController();
+    phys.setPosition(2, 1, 0);
+    phys.step(stepInput({ segments: [catwalkSeg], targetSpeed: 15 }));
+    expect(phys.getState().targetLane).toBe(0);
+
+    // Trying to dodge left or right stays clamped safely on open lane 0.
+    phys.step(stepInput({ left: true, segments: [catwalkSeg], targetSpeed: 15 }));
+    expect(phys.getState().targetLane).toBe(0);
+    phys.step(stepInput({ right: true, segments: [catwalkSeg], targetSpeed: 15 }));
+    expect(phys.getState().targetLane).toBe(0);
   });
 });
