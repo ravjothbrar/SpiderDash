@@ -568,4 +568,130 @@ describe('GameLoop', () => {
     expect(loop.getHudSnapshot().issueNumber).toBe(1);
     loop.destroy();
   });
+
+  it('escalates difficulty monotonically across Story Issues #1-#8 and Unlimited distance while keeping free_fall openings clear', () => {
+    for (let i = 1; i < ISSUES.length; i++) {
+      expect(ISSUES[i].speedBase).toBeGreaterThan(ISSUES[i - 1].speedBase);
+      expect(ISSUES[i].speedMax).toBeGreaterThan(ISSUES[i - 1].speedMax);
+      expect(ISSUES[i].obstacleDensity).toBeGreaterThan(ISSUES[i - 1].obstacleDensity);
+    }
+
+    const measureRooftopDensity = (loop: GameLoop, fromZ: number, toZ: number): number => {
+      const dbg = loop.getDebugHooks();
+      const segsById = new Map<number, { startZ: number; endZ: number }>();
+      const seenHazards = new Map<string, number>();
+      for (let z = fromZ; z <= toZ; z += 40) {
+        dbg.setDistance(z);
+        loop.step(0.05);
+        const world = dbg.getWorld();
+        for (const seg of world.segments) {
+          if (
+            seg.mode === 'rooftop' &&
+            seg.environmentStyle !== 'narrow_catwalk' &&
+            seg.index > 0 &&
+            seg.endZ > fromZ &&
+            seg.startZ < toZ
+          ) {
+            segsById.set(seg.id, { startZ: seg.startZ, endZ: seg.endZ });
+          }
+        }
+        for (const o of world.obstacles) {
+          if (o.z >= fromZ && o.z <= toZ) {
+            seenHazards.set(`obs:${o.id}`, o.z);
+          }
+        }
+      }
+      let meters = 0;
+      let count = 0;
+      for (const seg of segsById.values()) {
+        const s = Math.max(seg.startZ, fromZ);
+        const e = Math.min(seg.endZ, toZ);
+        if (e <= s) continue;
+        meters += e - s;
+        for (const hz of seenHazards.values()) {
+          if (hz >= s && hz <= e) {
+            count++;
+          }
+        }
+      }
+      expect(meters).toBeGreaterThan(40);
+      return count / meters;
+    };
+
+    const seeds = [101, 202, 303];
+    let issue1Sum = 0;
+    let issue8Sum = 0;
+    let earlySum = 0;
+    let lateSum = 0;
+
+    for (const seed of seeds) {
+      const loop1 = new GameLoop({
+        save: unlockAllSandbox(createDefaultSave(), true),
+        persistSave: false,
+        installDebugHooks: false,
+        seed,
+      });
+      loop1.startStoryIssue(1);
+      loop1.getDebugHooks().setInvulnerable(true);
+      issue1Sum += measureRooftopDensity(loop1, 20, 420);
+      loop1.destroy();
+
+      const loop8 = new GameLoop({
+        save: unlockAllSandbox(createDefaultSave(), true),
+        persistSave: false,
+        installDebugHooks: false,
+        seed,
+      });
+      loop8.startStoryIssue(8);
+      loop8.getDebugHooks().setInvulnerable(true);
+      issue8Sum += measureRooftopDensity(loop8, 20, 900);
+      loop8.destroy();
+
+      const endless = new GameLoop({
+        save: createDefaultSave(),
+        persistSave: false,
+        installDebugHooks: false,
+        seed,
+      });
+      endless.startUnlimited('brooklyn_sunset', seed);
+      if (seed === seeds[0]) {
+        expect(endless.getHudSnapshot().speed).toBe(14.5);
+      }
+      const edbg = endless.getDebugHooks();
+      edbg.setInvulnerable(true);
+      earlySum += measureRooftopDensity(endless, 20, 520);
+      lateSum += measureRooftopDensity(endless, 1800, 2800);
+      endless.destroy();
+    }
+
+    expect(issue8Sum / seeds.length).toBeGreaterThan(issue1Sum / seeds.length);
+    expect(lateSum / seeds.length).toBeGreaterThan(earlySum / seeds.length);
+
+    // Confirm free_fall segments spawned at high distance still keep their opening 24m clear.
+    const endless = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 202,
+    });
+    endless.startUnlimited('brooklyn_sunset', 202);
+    const edbg = endless.getDebugHooks();
+    edbg.setInvulnerable(true);
+
+    // Confirm free_fall segments spawned at high distance still keep their opening 24m clear.
+    for (let z = 0; z <= 2400; z += 120) {
+      edbg.setDistance(z);
+      endless.step(0.05);
+      const world = edbg.getWorld();
+      for (const seg of world.segments) {
+        if (seg.mode === 'free_fall') {
+          const earlyHazards = world.obstacles.filter(
+            (o) => o.kind === 'portal_hazard' && o.z >= seg.startZ && o.z < seg.startZ + 24,
+          );
+          expect(earlyHazards).toHaveLength(0);
+        }
+      }
+    }
+    endless.destroy();
+  });
 });

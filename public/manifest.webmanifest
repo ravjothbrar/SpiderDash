@@ -2,7 +2,7 @@
   "id": "./",
   "name": "SpiderDash",
   "short_name": "SpiderDash",
-  "description": "Fast 3D Spider-Verse comic-book runner and action game with 9 playable characters.",
+  "description": "Fast 3D Spider-Verse comic-book runner and action game with 10 playable characters.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

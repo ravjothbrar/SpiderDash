@@ -7,6 +7,7 @@ const ACTIVE_CACHES = new Set([SHELL_CACHE, ASSETS_CACHE, MODELS_CACHE]);
 const SHELL_PATHS = [
   './',
   './index.html',
+  './favicon.svg',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -114,8 +115,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Shell resources (manifest, icons): cache-first with network fallback.
-  if (relPath.startsWith('icons/') || relPath === 'manifest.webmanifest' || relPath === 'index.html') {
+  // Shell resources (manifest, favicon, icons): cache-first with network fallback.
+  if (
+    relPath.startsWith('icons/') ||
+    relPath === 'manifest.webmanifest' ||
+    relPath === 'index.html' ||
+    relPath === 'favicon.svg'
+  ) {
     event.respondWith(cacheFirst(request, SHELL_CACHE));
   }
 });

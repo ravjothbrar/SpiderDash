@@ -62,7 +62,7 @@ const ENDLESS_PORTAL_INTERVAL_M = 260;
 const ENDLESS_BOSS_INTERVAL_M = 850;
 const ENDLESS_SPEED_BASE = 14.5;
 const ENDLESS_SPEED_MAX = 34.0;
-const ENDLESS_SPEED_RAMP_DISTANCE = 5000;
+const ENDLESS_SPEED_RAMP_DISTANCE = 3800;
 const ISO_CHARGE_MAX = 3;
 const OVERDRIVE_DURATION_SEC = 6.0;
 const COMBO_TAG_DURATION_SEC = 1.4;
@@ -2660,9 +2660,9 @@ export class GameLoop {
         !isNarrowCatwalk &&
         !isElevatedOverpass &&
         this.nextSegmentIndex > 1 &&
-        this.rng() < 0.58;
-      const gapLength = hasGap ? 6.5 + this.rng() * 3.0 : undefined;
-      const gapStartOffset = hasGap ? length - (gapLength ?? 8) - 10 : undefined;
+        this.rng() < 0.68;
+      const gapLength = hasGap ? 7.5 + this.rng() * 3.3 : undefined;
+      const gapStartOffset = hasGap ? length - (gapLength ?? 9) - 10 : undefined;
 
       // Subtle rooftop elevation changes (kept flat on tunnels, catwalks, and overpasses).
       const startElev = this.currentElevation;
@@ -2756,6 +2756,14 @@ export class GameLoop {
     }
   }
 
+  private getEffectiveDensity(z: number): number {
+    if (this.isEndless) {
+      return clamp(0.85 + (z / 2200) * 0.6, 0.85, 1.45);
+    }
+    const progress = this.targetDistance > 0 ? clamp(z / this.targetDistance, 0, 1) : 0;
+    return this.currentIssue.obstacleDensity + 0.12 * progress;
+  }
+
   private populateNarrowCatwalkSegment(seg: TrackSegment): void {
     const activeLane: LaneIndex = seg.openLanes?.[0] ?? 0;
     const singleLaneKinds: readonly ObstacleKind[] = [
@@ -2764,7 +2772,8 @@ export class GameLoop {
       'block_full',
       'laser_beam',
     ];
-    const rowSpacing = Math.max(15.5, 19.5 - this.currentIssue.obstacleDensity * 2.2);
+    const density = this.getEffectiveDensity(seg.startZ);
+    const rowSpacing = Math.max(10.2, 16.6 - density * 4.2);
     let spawnedIso = false;
     let idx = 0;
 
@@ -2775,7 +2784,7 @@ export class GameLoop {
       );
     }
 
-    for (let z = seg.startZ + 14; z < seg.endZ - 8; z += rowSpacing) {
+    for (let z = seg.startZ + 11; z < seg.endZ - 8; z += rowSpacing) {
       const surfaceY = this.segmentYAt(seg, z);
       const kind = singleLaneKinds[(idx + Math.floor(this.rng() * singleLaneKinds.length)) % singleLaneKinds.length];
       this.obstacles.push(this.createObstacle(kind, activeLane, z, surfaceY, seg.id));
@@ -2795,7 +2804,7 @@ export class GameLoop {
       }
 
       if (!spawnedIso && idx === 1) {
-        this.pickups.push(this.createPickup('iso_vial', activeLane, z + 7.5, surfaceY + 1.2, seg.id, 1));
+        this.pickups.push(this.createPickup('iso_vial', activeLane, z + 6.5, surfaceY + 1.2, seg.id, 1));
         spawnedIso = true;
       }
       idx += 1;
@@ -2813,26 +2822,27 @@ export class GameLoop {
     }
 
     if (seg.environmentStyle === 'indoor_tunnel') {
-      const rowSpacing = Math.max(13.5, 18.0 - this.currentIssue.obstacleDensity * 2.6);
+      const density = this.getEffectiveDensity(seg.startZ);
+      const rowSpacing = Math.max(9.6, 16.0 - density * 4.2);
       let spawnedTunnelIso = false;
-      for (let z = seg.startZ + 10; z < seg.endZ - 8; z += rowSpacing) {
+      for (let z = seg.startZ + 9; z < seg.endZ - 8; z += rowSpacing) {
         this.rowCounter += 1;
         const surfaceY = this.segmentYAt(seg, z);
         const roll = this.rng();
 
         if (roll < 0.36) {
-          this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.45 ? 3 : 2);
+          this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.55 ? 3 : 2);
           if (!spawnedTunnelIso) {
-            this.pickups.push(this.createPickup('iso_vial', 0, z + 6.5, surfaceY + 1.2, seg.id, 1));
+            this.pickups.push(this.createPickup('iso_vial', 0, z + 6.0, surfaceY + 1.2, seg.id, 1));
             spawnedTunnelIso = true;
           }
           continue;
         }
 
         if (roll < 0.72) {
-          const beamKind: ObstacleKind = this.rng() < 0.55 ? 'barrier_high' : 'laser_beam';
+          const beamKind: ObstacleKind = this.rng() < 0.5 ? 'barrier_high' : 'laser_beam';
           const lanes: LaneIndex[] =
-            this.rng() < 0.45
+            this.rng() < 0.55
               ? [-1, 0, 1]
               : [pickRandom(this.rng, [-1, 0, 1] as const), pickRandom(this.rng, [-1, 0, 1] as const)];
           const uniqueLanes = Array.from(new Set(lanes));
@@ -2846,7 +2856,7 @@ export class GameLoop {
             );
           }
           if (!spawnedTunnelIso && seg.hasGlassRunway) {
-            this.pickups.push(this.createPickup('iso_vial', 0, z + 6.0, surfaceY + 1.15, seg.id, 1));
+            this.pickups.push(this.createPickup('iso_vial', 0, z + 5.5, surfaceY + 1.15, seg.id, 1));
             spawnedTunnelIso = true;
           }
           continue;
@@ -2861,10 +2871,11 @@ export class GameLoop {
         for (let v = 0; v < 3; v++) {
           this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
         }
+        const puInterval = density >= 1.1 ? 5 : 4;
         if (!spawnedTunnelIso && this.rng() < 0.65) {
           this.pickups.push(this.createPickup('iso_vial', freeLane, z + 5.5, surfaceY + 1.25, seg.id, 1));
           spawnedTunnelIso = true;
-        } else if (this.rowCounter % 3 === 0) {
+        } else if (this.rowCounter % puInterval === 0) {
           this.spawnPowerUpAt(freeLane, z + 5.5, surfaceY + 1.25, seg.id);
         }
       }
@@ -2903,37 +2914,69 @@ export class GameLoop {
     }
 
     // 2. Iconic obstacle rows before any gap.
-    const rowSpacing = Math.max(12.5, 19 - this.currentIssue.obstacleDensity * 3.8);
+    const segDensity = this.getEffectiveDensity(seg.startZ);
+    const rowSpacing = Math.max(9.4, 16.8 - segDensity * 5.2);
     const startOffset = seg.environmentStyle === 'elevated_overpass' ? 20 : 9;
-    for (let z = seg.startZ + startOffset; z < Math.min(seg.endZ - 8, gapStartZ - 5); z += rowSpacing) {
+    const rowLimitZ = Math.min(seg.endZ - 8, gapStartZ - 5);
+    const puInterval = segDensity >= 1.1 ? 5 : 4;
+    for (let z = seg.startZ + startOffset; z < rowLimitZ; z += rowSpacing) {
       this.rowCounter += 1;
+      const density = this.getEffectiveDensity(z);
       const surfaceY = this.segmentYAt(seg, z);
       const roll = this.rng();
 
+      // Action-Gate 3-lane puzzle: 2 solid obstacles + 1 jumpable/slideable gate in the 3rd lane.
+      const actionGateChance = clamp(0.14 + (density - 0.8) * 0.28, 0.12, 0.34);
+      if (seg.index > 0 && roll < actionGateChance) {
+        const gateLane = pickRandom(this.rng, [-1, 0, 1] as const);
+        const solidLanes = ([-1, 0, 1] as const).filter((l) => l !== gateLane);
+        for (const lane of solidLanes) {
+          const solidKind: ObstacleKind =
+            this.rng() < 0.45 ? 'turret_blue' : this.rng() < 0.5 ? 'ac_unit' : 'block_full';
+          this.obstacles.push(this.createObstacle(solidKind, lane, z, surfaceY, seg.id));
+        }
+        const gateKind: ObstacleKind =
+          this.rng() < 0.45 ? 'barrier_low' : this.rng() < 0.55 ? 'barrier_high' : 'laser_beam';
+        this.obstacles.push(this.createObstacle(gateKind, gateLane, z, surfaceY, seg.id));
+
+        if (gateKind === 'barrier_low') {
+          this.pickups.push(this.createPickup('vial', gateLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
+          this.pickups.push(this.createPickup('vial', gateLane, z, surfaceY + 2.45, seg.id, 1));
+          this.pickups.push(this.createPickup('vial', gateLane, z + 2.2, surfaceY + 1.65, seg.id, 1));
+        } else {
+          for (let v = 0; v < 3; v++) {
+            this.pickups.push(
+              this.createPickup('vial', gateLane, z - 2.4 + v * 2.4, surfaceY + 0.55, seg.id, 1),
+            );
+          }
+        }
+        continue;
+      }
+
       // Signature twin-core blue Oscorp turrets flanking a center vial streak.
-      if (roll < 0.22) {
+      if (roll < actionGateChance + 0.18) {
         this.obstacles.push(this.createObstacle('turret_blue', -1, z, surfaceY, seg.id));
         this.obstacles.push(this.createObstacle('turret_blue', 1, z, surfaceY, seg.id));
         for (let k = -1; k <= 1; k++) {
           this.pickups.push(this.createPickup('vial', 0, z + k * 2.5, surfaceY + 1.05, seg.id, 1));
         }
-        // Occasional power-up tucked in the heroic center line!
-        if (this.rowCounter % 4 === 0) {
+        if (this.rowCounter % puInterval === 0) {
           this.spawnPowerUpAt(0, z + 5.5, surfaceY + 1.2, seg.id);
         }
         continue;
       }
 
       // Slide-kickable 2-across and 3-across ground trooper squads with lead-in vials!
-      if (roll < 0.42 && seg.index > 1) {
-        this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.4 ? 3 : 2);
+      if (roll < actionGateChance + 0.32 && seg.index > 1) {
+        this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.48 ? 3 : 2);
         continue;
       }
 
       // Guaranteed at least one fair open lane per row.
       const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
       const occupiedLanes = ([-1, 0, 1] as const).filter((l) => l !== freeLane);
-      const useTwo = this.rng() < 0.58;
+      const twoLaneChance = clamp(0.68 + density * 0.14, 0.68, 0.88);
+      const useTwo = this.rng() < twoLaneChance;
       const chosenLanes = useTwo ? occupiedLanes : [pickRandom(this.rng, occupiedLanes)];
 
       for (const lane of chosenLanes) {
@@ -2956,12 +2999,26 @@ export class GameLoop {
         this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
       }
 
-      // Balanced power-up, Purple ISO-Vial, or ISO-8 spawn every ~3 rows.
-      if (this.rowCounter % 3 === 0) {
+      // Staggered S-curve weave follow-up in the previous freeLane when clearance allows.
+      const weaveChance = clamp((density - 0.85) * 0.65, 0, 0.38);
+      const weaveZ = z + rowSpacing * 0.5;
+      if (
+        useTwo &&
+        density >= 0.9 &&
+        rowSpacing >= 9.4 &&
+        weaveZ < rowLimitZ - 2.3 &&
+        this.rng() < weaveChance
+      ) {
+        const weaveKind: ObstacleKind = this.rng() < 0.5 ? 'barrier_low' : 'barrier_high';
+        this.obstacles.push(this.createObstacle(weaveKind, freeLane, weaveZ, this.segmentYAt(seg, weaveZ), seg.id));
+      }
+
+      // Balanced power-up, Purple ISO-Vial, or ISO-8 spawn scaled with difficulty.
+      if (this.rowCounter % puInterval === 0) {
         const rewardRoll = this.rng();
-        if (rewardRoll < 0.25) {
+        if (rewardRoll < 0.28) {
           this.pickups.push(this.createPickup('iso_vial', freeLane, z + 6, surfaceY + 1.25, seg.id, 1));
-        } else if (rewardRoll < 0.42) {
+        } else if (rewardRoll < 0.45) {
           this.pickups.push(this.createPickup('iso8', freeLane, z + 6, surfaceY + 1.25, seg.id, 1));
         } else {
           this.spawnPowerUpAt(freeLane, z + 6, surfaceY + 1.25, seg.id);
@@ -2977,6 +3034,8 @@ export class GameLoop {
 
   private populateWebSwingSegment(seg: TrackSegment): void {
     // Chain of Golden Swing Rings arcing across the subway canyon at reachable 3.8-6.0m height!
+    const density = this.getEffectiveDensity(seg.startZ);
+    const droneChance = clamp(0.24 + (density - 0.75) * 0.28, 0.24, 0.44);
     const ringCount = Math.max(3, Math.floor((seg.length - 16) / 18));
     for (let i = 0; i < ringCount; i++) {
       const z = seg.startZ + 12 + i * 18;
@@ -2997,9 +3056,8 @@ export class GameLoop {
         this.pickups.push(this.createPickup('iso_vial', lane, z + 2.0, ringY + 0.2, seg.id, 1));
       }
 
-      // Fairer hover drones: lower spawn rate (0.28), spaced 18-22m past the ring,
-      // strictly offset away from the ring lane AND offset vertically for clean sightlines.
-      if (!this.tutorialActive && this.rng() < 0.28) {
+      // Fair offset hover drones scaling smoothly with difficulty, strictly away from ring lane & altitude.
+      if (!this.tutorialActive && this.rng() < droneChance) {
         const droneZ = z + 18 + Math.floor(this.rng() * 5);
         if (droneZ < seg.endZ - 5) {
           const offsetLanes = ([-1, 0, 1] as const).filter((l) => l !== lane);
@@ -3013,12 +3071,14 @@ export class GameLoop {
   }
 
   private populateWallCrawlSegment(seg: TrackSegment): void {
-    for (let z = seg.startZ + 10; z < seg.endZ - 8; z += 13) {
+    const density = this.getEffectiveDensity(seg.startZ);
+    const stepZ = Math.max(9.5, 12.2 - density * 1.8);
+    for (let z = seg.startZ + 9; z < seg.endZ - 7; z += stepZ) {
       const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
       for (const lane of [-1, 0, 1] as const) {
         if (lane === freeLane) {
           this.pickups.push(this.createPickup('vial', lane, z, 1.0, seg.id, 1));
-        } else if (this.rng() < 0.72) {
+        } else if (this.rng() < 0.82) {
           const kind: ObstacleKind = this.rng() < 0.65 ? 'ac_unit' : 'block_full';
           this.obstacles.push(this.createObstacle(kind, lane, z, 0, seg.id));
         }
@@ -3035,15 +3095,23 @@ export class GameLoop {
       this.pickups.push(orb);
     }
 
-    // Spawn portal_hazard strictly after seg.startZ + 24, spaced every 16m.
-    for (let z = seg.startZ + 26; z < seg.endZ - 6; z += 16) {
+    // Spawn portal_hazard strictly after seg.startZ + 24, spaced every 12.5m.
+    const density = this.getEffectiveDensity(seg.startZ);
+    for (let z = seg.startZ + 26; z < seg.endZ - 6; z += 12.5) {
       const ringLane = pickRandom(this.rng, [-1, 0, 1] as const);
       const orb = this.createPickup('portal_orb', ringLane, z, 0.5, seg.id, 1);
       orb.ringRadius = 2.3;
       this.pickups.push(orb);
 
-      const hazardLane: LaneIndex = ringLane === -1 ? 1 : ringLane === 1 ? 0 : -1;
-      this.obstacles.push(this.createObstacle('portal_hazard', hazardLane, z + 4, 0, seg.id));
+      const otherLanes = ([-1, 0, 1] as const).filter((l) => l !== ringLane);
+      if (density >= 1.0) {
+        for (const hazardLane of otherLanes) {
+          this.obstacles.push(this.createObstacle('portal_hazard', hazardLane, z + 3.5, 0, seg.id));
+        }
+      } else {
+        const hazardLane = pickRandom(this.rng, otherLanes);
+        this.obstacles.push(this.createObstacle('portal_hazard', hazardLane, z + 3.5, 0, seg.id));
+      }
     }
   }
 
