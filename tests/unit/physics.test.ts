@@ -626,4 +626,86 @@ describe('PhysicsController', () => {
     phys.step(stepInput({ right: true, segments: [catwalkSeg], targetSpeed: 15 }));
     expect(phys.getState().targetLane).toBe(0);
   });
+
+  it('knocks out kickable troopers when jumping into them (aerial_kick)', () => {
+    const phys = new PhysicsController();
+    const seg = makeSegment({ id: 20, startZ: 0, length: 120, endZ: 120 });
+    const trooper = makeObstacle({
+      id: 201,
+      kind: 'block_full',
+      lane: 0,
+      y: 0,
+      z: 6,
+      width: 1.85,
+      height: 2.05,
+      depth: 0.8,
+      isSlideKickable: true,
+    });
+    phys.setPosition(3, 0, 0);
+    let kicked = false;
+    let ko = false;
+    for (let i = 0; i < 40; i++) {
+      const evts = phys.step(
+        stepInput({ jump: i === 0, segments: [seg], obstacles: [trooper], targetSpeed: 16 }),
+      );
+      if (evts.some((e) => e.type === 'smash' && e.reason === 'aerial_kick')) kicked = true;
+      if (evts.some((e) => e.type === 'ko')) ko = true;
+    }
+    expect(kicked).toBe(true);
+    expect(ko).toBe(false);
+    expect(trooper.destroyed).toBe(true);
+  });
+
+  it('requires web-swing within 2.2s or falls with swing_fall KO unless tutorialSafe', () => {
+    const swingSeg = makeSegment({ id: 21, startZ: 0, length: 120, endZ: 120, mode: 'web_swing' });
+
+    // Without holding, player dies at 2.2s with swing_fall.
+    const fallPhys = new PhysicsController();
+    fallPhys.setMode('web_swing');
+    for (let i = 0; i < 160; i++) {
+      fallPhys.step(stepInput({ holdActive: false, segments: [swingSeg], targetSpeed: 16, dt: 1 / 60 }));
+      if (fallPhys.getState().isKo) break;
+    }
+    expect(fallPhys.getState().isKo).toBe(true);
+    expect(fallPhys.getState().koReason).toBe('swing_fall');
+
+    // Holding to swing keeps the player alive past 2.2s.
+    const swingPhys = new PhysicsController();
+    swingPhys.setMode('web_swing');
+    for (let i = 0; i < 180; i++) {
+      swingPhys.step(stepInput({ holdActive: true, segments: [swingSeg], targetSpeed: 16, dt: 1 / 60 }));
+    }
+    expect(swingPhys.getState().isKo).toBe(false);
+
+    // Tutorial mode stays safe without holding.
+    const tutPhys = new PhysicsController();
+    tutPhys.setMode('web_swing');
+    for (let i = 0; i < 180; i++) {
+      tutPhys.step(
+        stepInput({ holdActive: false, tutorialSafe: true, segments: [swingSeg], targetSpeed: 16, dt: 1 / 60 }),
+      );
+    }
+    expect(tutPhys.getState().isKo).toBe(false);
+  });
+
+  it('uses a tighter front Z contact depth on slide/jump barricades so standing 0.45m ahead does not KO early', () => {
+    const seg = makeSegment({ id: 22, startZ: 0, length: 100, endZ: 100 });
+    const bar = makeObstacle({
+      id: 220,
+      kind: 'barrier_high',
+      lane: 0,
+      y: 1.05,
+      z: 10.0,
+      width: 2.15,
+      height: 1.05,
+      depth: 0.30,
+      requiresSlide: true,
+    });
+    const phys = new PhysicsController();
+    // Place player 0.45m ahead of the bar center (bar front is at 9.85, player + 0.14 = 9.69 < 9.85).
+    phys.setPosition(9.55, 0, 0);
+    const evts = phys.step(stepInput({ segments: [seg], obstacles: [bar], targetSpeed: 0, dt: 0 }));
+    expect(evts.some((e) => e.type === 'ko')).toBe(false);
+    expect(phys.getState().isKo).toBe(false);
+  });
 });

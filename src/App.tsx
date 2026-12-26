@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { getCharacterTheme } from './data/characterThemes';
 import { getIssueDef } from './data/issues';
 import { isCharacterUnlocked, loadSave, updateSettings } from './data/storage';
 import { CHARACTER_IDS, type CharacterId, type GameSettings, type HudSnapshot, type InputAction, type SaveData } from './types/game';
@@ -373,11 +374,36 @@ export function App({ host: hostProp }: AppProps) {
     hud.screen !== 'gameover' &&
     Boolean(hud.tutorialStep);
 
+  const activeTheme = inEngineRun ? getCharacterTheme(hud.activeCharacterId) : null;
+
   return (
     <SpiderDashErrorBoundary>
       <main className="sd-app">
         {/* Persistent full-bleed WebGL canvas mounted across every screen */}
-        <canvas ref={canvasRef} className="sd-canvas" aria-label="SpiderDash 3D Game Canvas" />
+        <canvas
+          ref={canvasRef}
+          className="sd-canvas"
+          aria-label="SpiderDash 3D Game Canvas"
+          style={
+            activeTheme && activeTheme.canvasFilter !== 'none'
+              ? { filter: activeTheme.canvasFilter }
+              : undefined
+          }
+        />
+
+        {/* Per-character Easter egg visual atmosphere overlay (active during gameplay runs only) */}
+        {activeTheme?.overlayClass && (
+          <div className={`sd-theme-overlay ${activeTheme.overlayClass}`} aria-hidden="true" />
+        )}
+        {activeTheme?.hudTag && inEngineRun && hud.screen === 'playing' && (
+          <div
+            className="sd-theme-tag"
+            style={{ '--theme-accent': activeTheme.accentHex ?? '#38f6ff' } as React.CSSProperties}
+            aria-hidden="true"
+          >
+            {activeTheme.hudTag}
+          </div>
+        )}
 
         {/* Menu / Story Pipe Board / Hangar */}
         {!inEngineRun && effectiveMenuView === 'menu' && (

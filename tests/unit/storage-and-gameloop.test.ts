@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { getCharacterTheme } from '../../src/data/characterThemes';
 import { HERO_IDS, VILLAIN_IDS } from '../../src/data/characters';
 import { ISSUES } from '../../src/data/issues';
 import {
@@ -693,5 +694,44 @@ describe('GameLoop', () => {
       }
     }
     endless.destroy();
+  });
+
+  it('defines Easter egg themes for all 10 characters, tall full-lane blockers, and swing_fall text', () => {
+    for (const id of CHARACTER_IDS) {
+      const theme = getCharacterTheme(id);
+      expect(theme.id).toBe(id);
+    }
+    expect(getCharacterTheme('classic_spiderman').canvasFilter).toBe('none');
+    expect(getCharacterTheme('classic_spiderman').overlayClass).toBe('');
+    expect(getCharacterTheme('spiderman_noir').canvasFilter).toContain('grayscale(1)');
+    expect(getCharacterTheme('iron_spider').hudTag).toContain('STARK');
+    expect(getCharacterTheme('iron_spider').billboardSet).toBe('stark');
+    expect(getCharacterTheme('indian_spiderman').showGoldenTemple).toBe(true);
+    expect(formatDefeatReason('swing_fall')).toContain('WEB-SWING');
+
+    const loop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 19,
+    });
+    loop.startStoryIssue(2);
+    expect(ISSUES[1].beamChance).toBeLessThanOrEqual(0.11);
+    const dbg = loop.getDebugHooks();
+    dbg.setInvulnerable(true);
+    const internal = loop as unknown as {
+      createObstacle: (kind: ObstacleKind, lane: -1 | 0 | 1, z: number, baseY: number) => {
+        height: number;
+        requiresJump: boolean;
+        isSlideKickable: boolean;
+      };
+    };
+    const ac = internal.createObstacle('ac_unit', 0, 40, 0);
+    const tb = internal.createObstacle('turret_blue', 0, 40, 0);
+    expect(ac.height).toBeGreaterThanOrEqual(2.5);
+    expect(ac.requiresJump).toBe(false);
+    expect(tb.height).toBeGreaterThanOrEqual(2.5);
+    expect(tb.isSlideKickable).toBe(false);
+    loop.destroy();
   });
 });

@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import type { DimensionId, DimensionWeather, TrackSegment, WorldSnapshot } from '../types/game';
+import { getCharacterTheme } from '../data/characterThemes';
+import type { CharacterId, DimensionId, DimensionWeather, TrackSegment, WorldSnapshot } from '../types/game';
 import { DIMENSION_VISUALS, type DimensionVisualProfile } from './RendererManager';
 
-type BillboardSetKey = 'nyc' | 'mumbattan' | 'earth65' | 'ny2099';
+type BillboardSetKey = 'nyc' | 'mumbattan' | 'earth65' | 'ny2099' | 'stark';
 
 interface RooftopTextures {
   deck: THREE.CanvasTexture;
@@ -588,6 +589,12 @@ function createComicTextures(): RooftopTextures {
       { bg: '#142b78', accent: '#ff2b4a', fg: '#00f0ff', title: 'CANON', sub: 'TOWER' },
       { bg: '#1b1d45', accent: '#ff3b5c', fg: '#ffe078', title: 'NUEVA', sub: 'YORK' },
     ],
+    stark: [
+      { bg: '#0c2340', accent: '#38f6ff', fg: '#f5b72f', title: 'STARK', sub: 'INDUSTRIES' },
+      { bg: '#7a1622', accent: '#ffd04a', fg: '#38f6ff', title: 'TONY STARK', sub: 'MARK L' },
+      { bg: '#081b2e', accent: '#00f0ff', fg: '#ffffff', title: 'ARC', sub: 'REACTOR' },
+      { bg: '#162d47', accent: '#f5b72f', fg: '#38f6ff', title: 'STARK', sub: 'TOWER' },
+    ],
   };
 
   const billboardSets: Record<BillboardSetKey, THREE.CanvasTexture[]> = {
@@ -595,6 +602,7 @@ function createComicTextures(): RooftopTextures {
     mumbattan: billboardSetSpecs.mumbattan.map(makeBillboardTex),
     earth65: billboardSetSpecs.earth65.map(makeBillboardTex),
     ny2099: billboardSetSpecs.ny2099.map(makeBillboardTex),
+    stark: billboardSetSpecs.stark.map(makeBillboardTex),
   };
 
   // 6. Metallic industrial indoor reactor tunnel deck plating.
@@ -1214,6 +1222,9 @@ export class CityBuilder {
 
   // Target sky lerp colors.
   private currentDimension: DimensionId = 'brooklyn_sunset';
+  private activeCharacterId: CharacterId | null = null;
+  private activeBillboardSetKey: BillboardSetKey = 'nyc';
+  private readonly goldenTempleGroup = new THREE.Group();
   private targetSkyTop = new THREE.Color(DIMENSION_VISUALS.brooklyn_sunset.skyTop);
   private targetSkyMid = new THREE.Color(DIMENSION_VISUALS.brooklyn_sunset.skyMid);
   private targetSkyHorizon = new THREE.Color(DIMENSION_VISUALS.brooklyn_sunset.skyHorizon);
@@ -1469,11 +1480,15 @@ export class CityBuilder {
     this.subwayGroup.name = 'SubwayTrainPool';
     this.subwayGroup.visible = false;
 
+    this.goldenTempleGroup.name = 'GoldenTempleLandmark';
+    this.goldenTempleGroup.visible = false;
+
     this.group.add(
       this.skyMesh,
       this.cityGroundMesh,
       this.canyonMesh,
       this.skylineGroup,
+      this.goldenTempleGroup,
       this.trafficGroup,
       this.subwayGroup,
       this.segmentGroup,
@@ -1481,6 +1496,7 @@ export class CityBuilder {
     );
 
     this.buildSkylinePool();
+    this.buildGoldenTempleLandmark();
     this.buildTrafficPool();
     this.buildSubwayTrainPool();
     this.buildPortalTunnelPool();
@@ -1716,18 +1732,207 @@ export class CityBuilder {
     }
   }
 
+  /** Comic-inked skyline homage to the Sikh Golden Temple (Harmandir Sahib) with Sarovar pool & marble Parikrama. */
+  private buildGoldenTempleLandmark(): void {
+    const g = this.goldenTempleGroup;
+    const marbleMat = new THREE.MeshStandardMaterial({
+      color: '#fbf6ea',
+      emissive: '#d6ccb4',
+      emissiveIntensity: 0.25,
+      roughness: 0.55,
+      fog: false,
+    });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: '#ffd038',
+      emissive: '#d98a00',
+      emissiveIntensity: 0.42,
+      roughness: 0.28,
+      metalness: 0.72,
+      fog: false,
+    });
+    const brightGoldMat = new THREE.MeshBasicMaterial({
+      color: '#ffe57a',
+      fog: false,
+    });
+    const waterMat = new THREE.MeshBasicMaterial({
+      color: '#19c8e0',
+      fog: false,
+    });
+    const archMat = new THREE.MeshBasicMaterial({
+      color: '#3f2e17',
+      fog: false,
+    });
+
+    // Raised scenic plinth framing the distant horizon terrace.
+    const terraceGeo = new THREE.BoxGeometry(58, 1.4, 48);
+    const terrace = new THREE.Mesh(terraceGeo, marbleMat);
+    terrace.position.set(0, -0.7, 0);
+    g.add(terrace);
+
+    // Reflective turquoise Sarovar pool.
+    const poolGeo = new THREE.PlaneGeometry(46, 36);
+    const pool = new THREE.Mesh(poolGeo, waterMat);
+    pool.rotation.x = -Math.PI * 0.5;
+    pool.position.set(0, 0.08, 0);
+    g.add(pool);
+
+    // White marble Parikrama perimeter walls + subtle corner pavilions.
+    const rimFrontGeo = new THREE.BoxGeometry(54, 3.2, 3.4);
+    const rimSideGeo = new THREE.BoxGeometry(3.4, 3.2, 42);
+    for (const rz of [-19.5, 19.5]) {
+      const m = new THREE.Mesh(rimFrontGeo, marbleMat);
+      m.position.set(0, 1.6, rz);
+      g.add(m);
+    }
+    for (const rx of [-25.5, 25.5]) {
+      const m = new THREE.Mesh(rimSideGeo, marbleMat);
+      m.position.set(rx, 1.6, 0);
+      g.add(m);
+    }
+    const cornerDomeGeo = new THREE.SphereGeometry(2.2, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    for (const cx of [-25.5, 25.5]) {
+      for (const cz of [-19.5, 19.5]) {
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(4.6, 6.2, 4.6), marbleMat);
+        tower.position.set(cx, 3.1, cz);
+        const cap = new THREE.Mesh(cornerDomeGeo, goldMat);
+        cap.position.set(cx, 6.2, cz);
+        g.add(tower, cap);
+      }
+    }
+
+    // White marble Darshani Deori causeway bridge reaching the central sanctum.
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.85, 16), marbleMat);
+    bridge.position.set(0, 0.52, 11.5);
+    g.add(bridge);
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(8.5, 7.2, 4.0), marbleMat);
+    gate.position.set(0, 3.6, 19.5);
+    const gateTrim = new THREE.Mesh(new THREE.BoxGeometry(9.0, 1.0, 4.4), goldMat);
+    gateTrim.position.set(0, 7.3, 19.5);
+    g.add(gate, gateTrim);
+
+    // Lower gleaming white marble sanctum base.
+    const base = new THREE.Mesh(new THREE.BoxGeometry(16, 4.8, 16), marbleMat);
+    base.position.set(0, 2.4, 0);
+    g.add(base);
+
+    // Decorative arched facade bands on front face.
+    for (const ax of [-4.6, 0, 4.6]) {
+      const arch = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3.0, 0.4), archMat);
+      arch.position.set(ax, 1.9, 8.05);
+      g.add(arch);
+    }
+
+    // Upper gleaming golden Darbar Sahib story + parapet rim.
+    const upper = new THREE.Mesh(new THREE.BoxGeometry(15.2, 5.2, 15.2), goldMat);
+    upper.position.set(0, 7.2, 0);
+    const upperOutline = new THREE.Mesh(new THREE.BoxGeometry(15.65, 5.5, 15.65), this.inkMat);
+    upperOutline.position.copy(upper.position);
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(16.8, 1.0, 16.8), brightGoldMat);
+    cornice.position.set(0, 10.0, 0);
+    g.add(upper, upperOutline, cornice);
+
+    // Four corner golden chhatri domed kiosks.
+    const chhatriBaseGeo = new THREE.CylinderGeometry(1.4, 1.6, 2.6, 8);
+    const chhatriDomeGeo = new THREE.SphereGeometry(1.75, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
+    for (const dx of [-5.8, 5.8]) {
+      for (const dz of [-5.8, 5.8]) {
+        const cb = new THREE.Mesh(chhatriBaseGeo, goldMat);
+        cb.position.set(dx, 11.4, dz);
+        const cd = new THREE.Mesh(chhatriDomeGeo, brightGoldMat);
+        cd.position.set(dx, 12.6, dz);
+        g.add(cb, cd);
+      }
+    }
+
+    // Iconic central fluted golden lotus dome + spire finial.
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 5.1, 2.4, 16), goldMat);
+    drum.position.set(0, 11.3, 0);
+    const mainDome = new THREE.Mesh(
+      new THREE.SphereGeometry(5.0, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.68),
+      brightGoldMat,
+    );
+    mainDome.scale.set(1, 1.18, 1);
+    mainDome.position.set(0, 12.4, 0);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.95, 4.4, 8), goldMat);
+    spire.position.set(0, 19.6, 0);
+    g.add(drum, mainDome, spire);
+
+    // Soft warm golden radiance ring above the sanctum.
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(10.5, 14.5, 24),
+      new THREE.MeshBasicMaterial({
+        color: '#ffd65c',
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        fog: false,
+      }),
+    );
+    halo.position.set(0, 11.5, -6);
+    g.add(halo);
+
+    // Slight elevated angle so the pool, Parikrama, and golden dome read vividly down the skyline.
+    g.scale.setScalar(0.92);
+    g.rotation.x = 0.08;
+    g.position.set(0, 2.5, -138);
+  }
+
+  /** Applies optional character Easter egg tint, Stark/suit billboards, and Golden Temple visibility. */
+  setCharacterTheme(characterId: CharacterId | null): void {
+    if (this.activeCharacterId === characterId) {
+      return;
+    }
+    this.activeCharacterId = characterId;
+    this.applyDimensionAndThemeColors(DIMENSION_VISUALS[this.currentDimension]);
+  }
+
+  private applyDimensionAndThemeColors(v: DimensionVisualProfile): void {
+    const theme = this.activeCharacterId ? getCharacterTheme(this.activeCharacterId) : null;
+    this.targetSkyTop.set(v.skyTop);
+    this.targetSkyMid.set(v.skyMid);
+    this.targetSkyHorizon.set(v.skyHorizon);
+    this.targetSkyBottom.set(v.skyBottom);
+
+    if (theme?.skyTint) {
+      const b = theme.skyTint.blend;
+      this.targetSkyTop.lerp(new THREE.Color(theme.skyTint.top), b);
+      this.targetSkyMid.lerp(new THREE.Color(theme.skyTint.mid), b);
+      this.targetSkyHorizon.lerp(new THREE.Color(theme.skyTint.horizon), b);
+      this.targetSkyBottom.lerp(new THREE.Color(theme.skyTint.bottom), b);
+    }
+
+    const dimBillboard: BillboardSetKey =
+      this.currentDimension === 'mumbattan_festival'
+        ? 'mumbattan'
+        : this.currentDimension === 'earth65_watercolor'
+          ? 'earth65'
+          : this.currentDimension === 'nueva_york_2099'
+            ? 'ny2099'
+            : 'nyc';
+    const nextBbKey: BillboardSetKey = theme?.billboardSet ?? dimBillboard;
+    if (nextBbKey !== this.activeBillboardSetKey || this.billboardMats[0].map !== this.textures.billboardSets[nextBbKey][0]) {
+      this.activeBillboardSetKey = nextBbKey;
+      const bbSet = this.textures.billboardSets[nextBbKey];
+      for (let i = 0; i < this.billboardMats.length; i++) {
+        this.billboardMats[i].map = bbSet[i % bbSet.length];
+        this.billboardMats[i].needsUpdate = true;
+      }
+    }
+
+    this.goldenTempleGroup.visible = Boolean(
+      theme?.showGoldenTemple || this.currentDimension === 'mumbattan_festival',
+    );
+  }
+
   /** Switches skyline/deck/sky-dome art direction for the active DimensionId. */
   setDimension(id: DimensionId, visuals?: DimensionVisualProfile): void {
     const v = visuals ?? DIMENSION_VISUALS[id];
     this.currentDimension = id;
     this.currentWeather = v.weather;
 
-    this.targetSkyTop.set(v.skyTop);
-    this.targetSkyMid.set(v.skyMid);
-    this.targetSkyHorizon.set(v.skyHorizon);
-    this.targetSkyBottom.set(v.skyBottom);
     this.targetSunColor.set(v.sunDiskColor);
     this.targetSunDir.set(v.sunDirection[0], v.sunDirection[1], v.sunDirection[2]).normalize();
+    this.applyDimensionAndThemeColors(v);
 
     this.deckMat.color.set(v.deckBase);
     this.parapetMat.color.set(v.parapetColor);
@@ -1755,21 +1960,6 @@ export class CityBuilder {
       this.bodyMat.map = this.textures.brickFacade;
     }
     this.bodyMat.needsUpdate = true;
-
-    // Swap billboard texture set to match active dimension (no NY 2099 signs in Brooklyn/Mumbattan!).
-    const bbSetKey: BillboardSetKey =
-      id === 'mumbattan_festival'
-        ? 'mumbattan'
-        : id === 'earth65_watercolor'
-          ? 'earth65'
-          : id === 'nueva_york_2099'
-            ? 'ny2099'
-            : 'nyc';
-    const bbSet = this.textures.billboardSets[bbSetKey];
-    for (let i = 0; i < this.billboardMats.length; i++) {
-      this.billboardMats[i].map = bbSet[i % bbSet.length];
-      this.billboardMats[i].needsUpdate = true;
-    }
 
     // Assign flanking skyline facade materials per dimension.
     for (const b of this.buildings) {
@@ -3154,6 +3344,9 @@ export class CityBuilder {
 
     this.canyonMesh.position.set(0, CANYON_Y, playerPos.z + zSign * 95);
     this.cityGroundMesh.position.set(0, CANYON_Y - 0.15, playerPos.z + zSign * 95);
+    if (this.goldenTempleGroup.visible) {
+      this.goldenTempleGroup.position.set(playerPos.x * 0.15, 2.5 + Math.max(0, playerPos.y * 0.25), playerPos.z + zSign * 138);
+    }
     this.textures.road.offset.y -= safeDt * speed * 0.08 * -zSign;
 
     // Gently churn bubbling mutagen acid pools / holo chasms.

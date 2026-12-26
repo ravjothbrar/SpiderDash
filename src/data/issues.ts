@@ -300,7 +300,7 @@ export const ISSUES: readonly IssueDef[] = [
     obstacleDensity: 0.92,
     turretChance: 0.34,
     droneChance: 0.18,
-    beamChance: 0.18,
+    beamChance: 0.11,
     coverPrimary: '#59ff38',
     coverSecondary: '#16284f',
     coverAccent: '#ff9233',
@@ -372,7 +372,7 @@ export const ISSUES: readonly IssueDef[] = [
     coverAccent: '#ff8b1a',
     tagline: 'WALL-CRAWL • BOSS: THE SPOT',
     issueCode: '#004',
-    synopsis: 'Race past golden festival lanterns, scale vertical spires, and counter The Spot’s displaced void orbs.',
+    synopsis: 'Race past golden festival lanterns and the gleaming Golden Temple skyline, scale vertical spires, and counter The Spot’s displaced void orbs.',
   },
   {
     number: 5,

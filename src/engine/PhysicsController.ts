@@ -135,6 +135,8 @@ export interface PhysicsStepInput {
   /** Passive magnet radius (meters) from hero perks (e.g., Pavitr). */
   passiveMagnetRadius?: number;
   invulnerable?: boolean;
+  /** Keep swing floor safe during interactive tutorial prompts. */
+  tutorialSafe?: boolean;
   /** External forced mode override (if null/undefined, derived from TrackSegment). */
   modeOverride?: RunMode;
   /** World track segments covering current position. */
@@ -171,6 +173,7 @@ export interface PhysicsState {
   swingPhase: number;
   swingBoostTimer: number;
   swingLastPeakBonus: boolean;
+  swingUnattachedTimer: number;
   coyoteTimer: number;
   stumbleTimer: number;
   stumbleDipTimer: number;
@@ -284,6 +287,7 @@ export class PhysicsController {
       swingPhase: 0,
       swingBoostTimer: 0,
       swingLastPeakBonus: false,
+      swingUnattachedTimer: 0,
       coyoteTimer: 0,
       stumbleTimer: 0,
       stumbleDipTimer: 0,
@@ -339,6 +343,7 @@ export class PhysicsController {
     this.state.runMode = mode;
     this.state.modeEntryTimer = 2.2;
     this.state.modeEntryDuration = 2.2;
+    this.state.swingUnattachedTimer = 0;
     if (mode !== 'web_swing') {
       this.state.isSwinging = false;
       this.state.swingAutoReleaseLock = false;
@@ -806,6 +811,7 @@ export class PhysicsController {
     }
 
     if (input.holdActive && !s.swingAutoReleaseLock) {
+      s.swingUnattachedTimer = 0;
       if (!s.isSwinging) {
         s.isSwinging = true;
         s.swingLastPeakBonus = false;
@@ -876,13 +882,31 @@ export class PhysicsController {
         });
       }
 
-      // Gentle heroic glide gravity + safety floor and ceiling clamp.
+      // Mandatory web-swing: must attach a web within 2.2s or fall into the chasm!
+      s.swingUnattachedTimer += dt;
       s.vy += -14.5 * dt;
       s.y += s.vy * dt;
-      if (s.y < 1.8) {
-        s.y = 1.8;
-        s.vy = Math.max(s.vy, 5.2);
+
+      if (input.tutorialSafe || input.invulnerable) {
+        if (s.y < 1.8) {
+          s.y = 1.8;
+          s.vy = Math.max(s.vy, 5.2);
+        }
+      } else if (s.swingUnattachedTimer >= 2.2) {
+        s.isKo = true;
+        s.koReason = 'swing_fall';
+        events.push({
+          type: 'ko',
+          x: s.x,
+          y: s.y,
+          z: s.distance,
+          lane: s.lane,
+          reason: 'swing_fall',
+          clipHint: 'ko',
+        });
+        return;
       }
+
       if (s.y > SWING_MAX_CEILING) {
         s.y = SWING_MAX_CEILING;
         s.vy = Math.min(s.vy, 0);
@@ -1234,7 +1258,6 @@ export class PhysicsController {
     const s = this.state;
     const playerMinY = s.y;
     const playerMaxY = s.y + s.height;
-    const playerMaxZ = s.distance + PLAYER_HALF_DEPTH;
     const playerMinX = s.x - PLAYER_HALF_WIDTH;
     const playerMaxX = s.x + PLAYER_HALF_WIDTH;
     const invulnerable = Boolean(input.invulnerable) || s.internalInvulnTimer > 0;
@@ -1248,7 +1271,7 @@ export class PhysicsController {
 
       const obsX = getObstacleCenterX(obs);
       const halfW = getObstacleHalfWidth(obs);
-      const halfD = Math.max(0.28, obs.depth * 0.5);
+      const halfD = Math.max(0.12, obs.depth * 0.5);
       const obsMinX = obsX - halfW;
       const obsMaxX = obsX + halfW;
       const obsMinY = obs.y;
@@ -1260,23 +1283,26 @@ export class PhysicsController {
       const sweptMinZ = Math.min(obsMinZ, prevObsZ - halfD);
       const sweptMaxZ = Math.max(obsMaxZ, prevObsZ + halfD);
 
+      // Give jump/slide barricades a tighter front contact depth so players can react closer to the bar.
+      const frontHalfDepth = obs.requiresSlide || obs.requiresJump ? 0.14 : PLAYER_HALF_DEPTH;
       const overlapZ =
-        playerMaxZ >= sweptMinZ &&
+        s.distance + frontHalfDepth >= sweptMinZ &&
         s.prevDistance - PLAYER_HALF_DEPTH <= sweptMaxZ;
       const overlapX = playerMaxX > obsMinX && playerMinX < obsMaxX;
       const overlapY = playerMaxY > obsMinY && playerMinY < obsMaxY;
 
       if (!obs.hit && overlapZ && overlapX && overlapY) {
-        // Check smash via Spiked Web-Gauntlets, active Attack, Fast-Fall, Slide-Kick, or Aerial Takedown.
+        // Check smash via Spiked Web-Gauntlets, active Attack, Fast-Fall, Slide-Kick, Jump-Kick, or Aerial Takedown.
         const gauntletSmash =
           Boolean(input.gauntletsActive) &&
           (obs.destructible || GAUNTLET_SMASHABLE.has(obs.kind));
         const attackSmash =
           (s.isAttacking || s.isFastFalling) &&
           (obs.requiresAttack || ATTACK_SMASHABLE.has(obs.kind));
-        const slideKickSmash =
-          s.isSliding &&
-          (Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red');
+        const kickableTarget =
+          Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red';
+        const slideKickSmash = s.isSliding && kickableTarget;
+        const jumpKickSmash = s.isAirborne && s.runMode === 'rooftop' && kickableTarget;
         const isSwingDrone = s.runMode === 'web_swing' && obs.kind === 'drone_hover';
         const aerialJumpSmash =
           (isSwingDrone
@@ -1284,10 +1310,14 @@ export class PhysicsController {
             : s.isAirborne && s.vy > -1.5) &&
           (Boolean(obs.isAerialTarget) || obs.kind === 'drone_hover');
 
-        if (gauntletSmash || attackSmash || slideKickSmash || aerialJumpSmash) {
+        if (gauntletSmash || attackSmash || slideKickSmash || jumpKickSmash || aerialJumpSmash) {
           obs.hit = true;
           obs.destroyed = true;
+          if (jumpKickSmash) {
+            s.vy = Math.max(s.vy, 4.5);
+          }
           const isTurret = obs.kind === 'turret_blue' || obs.kind === 'turret_red';
+          const isKick = slideKickSmash || jumpKickSmash || aerialJumpSmash;
           events.push({
             type: 'smash',
             x: obsX,
@@ -1295,9 +1325,9 @@ export class PhysicsController {
             z: obs.z,
             lane: obs.lane === 'all' ? s.lane : obs.lane,
             obstacleKind: obs.kind,
-            comboDelta: isTurret || slideKickSmash || aerialJumpSmash ? 2 : 1,
+            comboDelta: isTurret || isKick ? 2 : 1,
             scoreDelta: isTurret ? SMASH_TURRET_SCORE : SMASH_BASE_SCORE,
-            reason: slideKickSmash ? 'slide_kick' : aerialJumpSmash ? 'aerial_kick' : 'smash',
+            reason: slideKickSmash ? 'slide_kick' : aerialJumpSmash || jumpKickSmash ? 'aerial_kick' : 'smash',
             clipHint: slideKickSmash ? 'slide' : 'attack',
           });
           continue;

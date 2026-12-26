@@ -1102,9 +1102,10 @@ export class SpiderDashGame implements GameHostAdapter {
       this.entities.syncBossTelegraph(hud.boss, 0, phys.lastGroundY, 2.6, -1, this.elapsedSec);
     }
 
-    // 4. Sync hero CharacterInstance.
+    // 4. Sync hero CharacterInstance + character Easter egg 3D theme.
     const targetHeroId = onMenu ? this.titlePreviewId : hud.activeCharacterId;
     this.ensureHeroInstance(targetHeroId);
+    this.city.setCharacterTheme(onMenu ? null : hud.activeCharacterId);
     const hero = this.heroInstance;
     if (hero) {
       if (onMenu) {

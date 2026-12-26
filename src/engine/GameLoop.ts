@@ -1246,6 +1246,7 @@ export class GameLoop {
       magnetActive: this.hasPowerUp('magnet'),
       passiveMagnetRadius,
       invulnerable: this.isPlayerInvulnerable(),
+      tutorialSafe: this.tutorialActive,
       segments: this.segments,
       obstacles: this.obstacles,
       pickups: this.pickups,
@@ -2654,38 +2655,46 @@ export class GameLoop {
       const isNarrowCatwalk = environmentStyle === 'narrow_catwalk';
       const isElevatedOverpass = environmentStyle === 'elevated_overpass';
       const isPortalTransition = Boolean(prevSeg && prevSeg.dimension !== dim);
+      const isStandardRooftop =
+        mode === 'rooftop' && !isIndoorTunnel && !isNarrowCatwalk && !isElevatedOverpass;
+
+      const startElev = this.currentElevation;
+      let endElev = startElev;
+      let segLength = length;
+      let makeShortRamp = false;
+
+      if (isStandardRooftop && this.nextSegmentIndex > 1) {
+        if (startElev > 0.1 && this.rng() < 0.45) {
+          makeShortRamp = true;
+          segLength = 24;
+          endElev = Math.max(0, startElev - 2.2);
+        } else if (this.rng() < 0.36) {
+          makeShortRamp = true;
+          segLength = 22 + Math.floor(this.rng() * 7);
+          const goUp = startElev <= 0.1 ? true : startElev >= 4.2 ? false : this.rng() < 0.55;
+          endElev = clamp(startElev + (goUp ? 2.2 : -2.2), 0, 4.4);
+        }
+      } else if (mode !== 'rooftop') {
+        endElev = 0;
+      }
+
       const hasGap =
-        mode === 'rooftop' &&
-        !isIndoorTunnel &&
-        !isNarrowCatwalk &&
-        !isElevatedOverpass &&
+        isStandardRooftop &&
+        !makeShortRamp &&
         this.nextSegmentIndex > 1 &&
         this.rng() < 0.68;
       const gapLength = hasGap ? 7.5 + this.rng() * 3.3 : undefined;
-      const gapStartOffset = hasGap ? length - (gapLength ?? 9) - 10 : undefined;
+      const gapStartOffset = hasGap ? segLength - (gapLength ?? 9) - 10 : undefined;
 
-      // Subtle rooftop elevation changes (kept flat on tunnels, catwalks, and overpasses).
-      const startElev = this.currentElevation;
-      let endElev = startElev;
-      if (
-        mode === 'rooftop' &&
-        !hasGap &&
-        !isIndoorTunnel &&
-        !isNarrowCatwalk &&
-        !isElevatedOverpass &&
-        this.rng() < 0.25
-      ) {
-        endElev = clamp(startElev + (this.rng() < 0.5 ? 1.8 : -1.5), -1.5, 3.2);
-      } else if (mode !== 'rooftop' || isNarrowCatwalk || isIndoorTunnel || isElevatedOverpass) {
-        endElev = 0;
-      }
+      // Avoid abrupt vertical steps into tunnels/catwalks/overpasses when coming off an elevated deck.
+      const flatStyleElev = isNarrowCatwalk || isIndoorTunnel || isElevatedOverpass ? startElev : startElev;
 
       const seg: TrackSegment = {
         id: this.nextSegmentId++,
         index: this.nextSegmentIndex++,
         startZ,
-        length,
-        endZ: startZ + length,
+        length: segLength,
+        endZ: startZ + segLength,
         mode,
         dimension: dim,
         hasGap,
@@ -2693,8 +2702,8 @@ export class GameLoop {
         gapLength,
         laneWidth: 2.6,
         roadWidth: 8.4,
-        elevation: isNarrowCatwalk || isIndoorTunnel || isElevatedOverpass ? 0 : startElev,
-        deckY: endElev,
+        elevation: mode === 'rooftop' ? flatStyleElev : 0,
+        deckY: mode === 'rooftop' ? endElev : 0,
         propsSeed: Math.floor(this.rng() * 100000),
         hasWebAnchor: mode === 'web_swing',
         isWallCrawl: mode === 'wall_crawl',
@@ -2709,7 +2718,7 @@ export class GameLoop {
         hasOrangeTankRamp,
       };
 
-      this.currentElevation = endElev;
+      this.currentElevation = mode === 'rooftop' ? endElev : 0;
       this.segments.push(seg);
       this.generatedEndZ = seg.endZ;
 
@@ -2766,16 +2775,11 @@ export class GameLoop {
 
   private populateNarrowCatwalkSegment(seg: TrackSegment): void {
     const activeLane: LaneIndex = seg.openLanes?.[0] ?? 0;
-    const singleLaneKinds: readonly ObstacleKind[] = [
-      'barrier_low',
-      'barrier_high',
-      'block_full',
-      'laser_beam',
-    ];
     const density = this.getEffectiveDensity(seg.startZ);
     const rowSpacing = Math.max(10.2, 16.6 - density * 4.2);
     let spawnedIso = false;
     let idx = 0;
+    let lastRequiredAction: 'jump' | 'slide' | 'lane' | null = null;
 
     // Lead-in yellow vials guiding the player smoothly onto the active open rail.
     for (let v = 0; v < 3; v++) {
@@ -2786,8 +2790,20 @@ export class GameLoop {
 
     for (let z = seg.startZ + 11; z < seg.endZ - 8; z += rowSpacing) {
       const surfaceY = this.segmentYAt(seg, z);
-      const kind = singleLaneKinds[(idx + Math.floor(this.rng() * singleLaneKinds.length)) % singleLaneKinds.length];
+      const r = this.rng();
+      let kind: ObstacleKind;
+      if (lastRequiredAction === 'slide') {
+        kind = r < 0.72 ? 'barrier_low' : 'block_full';
+      } else if (r < 0.55) {
+        kind = 'barrier_low';
+      } else if (r < 0.80) {
+        kind = this.rng() < 0.5 ? 'barrier_high' : 'laser_beam';
+      } else {
+        kind = 'block_full';
+      }
       this.obstacles.push(this.createObstacle(kind, activeLane, z, surfaceY, seg.id));
+      lastRequiredAction =
+        kind === 'barrier_high' || kind === 'laser_beam' ? 'slide' : kind === 'barrier_low' ? 'jump' : 'lane';
 
       if (kind === 'barrier_low') {
         this.pickups.push(this.createPickup('vial', activeLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
@@ -2821,6 +2837,8 @@ export class GameLoop {
       return;
     }
 
+    let lastRequiredAction: 'jump' | 'slide' | 'lane' | null = null;
+
     if (seg.environmentStyle === 'indoor_tunnel') {
       const density = this.getEffectiveDensity(seg.startZ);
       const rowSpacing = Math.max(9.6, 16.0 - density * 4.2);
@@ -2830,8 +2848,9 @@ export class GameLoop {
         const surfaceY = this.segmentYAt(seg, z);
         const roll = this.rng();
 
-        if (roll < 0.36) {
+        if (roll < 0.26) {
           this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.55 ? 3 : 2);
+          lastRequiredAction = 'lane';
           if (!spawnedTunnelIso) {
             this.pickups.push(this.createPickup('iso_vial', 0, z + 6.0, surfaceY + 1.2, seg.id, 1));
             spawnedTunnelIso = true;
@@ -2839,7 +2858,26 @@ export class GameLoop {
           continue;
         }
 
-        if (roll < 0.72) {
+        // Jump-over barrier row (30%) or substitute when previous row required a slide!
+        if (roll < 0.56 || lastRequiredAction === 'slide') {
+          const lanes: LaneIndex[] =
+            this.rng() < 0.45
+              ? [-1, 0, 1]
+              : [pickRandom(this.rng, [-1, 0, 1] as const), pickRandom(this.rng, [-1, 0, 1] as const)];
+          const uniqueLanes = Array.from(new Set(lanes));
+          for (const lane of uniqueLanes) {
+            this.obstacles.push(this.createObstacle('barrier_low', lane, z, surfaceY, seg.id));
+          }
+          const vialLane = uniqueLanes[0];
+          this.pickups.push(this.createPickup('vial', vialLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
+          this.pickups.push(this.createPickup('vial', vialLane, z, surfaceY + 2.45, seg.id, 1));
+          this.pickups.push(this.createPickup('vial', vialLane, z + 2.2, surfaceY + 1.65, seg.id, 1));
+          lastRequiredAction = 'jump';
+          continue;
+        }
+
+        // Slide-under beam row (24% max, never back-to-back).
+        if (roll < 0.80) {
           const beamKind: ObstacleKind = this.rng() < 0.5 ? 'barrier_high' : 'laser_beam';
           const lanes: LaneIndex[] =
             this.rng() < 0.55
@@ -2855,6 +2893,7 @@ export class GameLoop {
               this.createPickup('vial', vialLane, z - 2.5 + v * 2.5, surfaceY + 0.55, seg.id, 1),
             );
           }
+          lastRequiredAction = 'slide';
           if (!spawnedTunnelIso && seg.hasGlassRunway) {
             this.pickups.push(this.createPickup('iso_vial', 0, z + 5.5, surfaceY + 1.15, seg.id, 1));
             spawnedTunnelIso = true;
@@ -2862,12 +2901,14 @@ export class GameLoop {
           continue;
         }
 
+        // Full-lane blocker row (20%): 2 full lane blockers leaving 1 clear escape lane.
         const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
         const occupied = ([-1, 0, 1] as const).filter((l) => l !== freeLane);
         for (const lane of occupied) {
-          const kind: ObstacleKind = this.rng() < 0.65 ? 'vent_steam' : 'barrier_high';
+          const kind: ObstacleKind = this.rng() < 0.55 ? 'ac_unit' : 'turret_blue';
           this.obstacles.push(this.createObstacle(kind, lane, z, surfaceY, seg.id));
         }
+        lastRequiredAction = 'lane';
         for (let v = 0; v < 3; v++) {
           this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
         }
@@ -2925,19 +2966,23 @@ export class GameLoop {
       const surfaceY = this.segmentYAt(seg, z);
       const roll = this.rng();
 
-      // Action-Gate 3-lane puzzle: 2 solid obstacles + 1 jumpable/slideable gate in the 3rd lane.
+      // Action-Gate 3-lane puzzle: 2 full-lane blockers + 1 jumpable/slideable gate in the 3rd lane.
       const actionGateChance = clamp(0.14 + (density - 0.8) * 0.28, 0.12, 0.34);
       if (seg.index > 0 && roll < actionGateChance) {
         const gateLane = pickRandom(this.rng, [-1, 0, 1] as const);
         const solidLanes = ([-1, 0, 1] as const).filter((l) => l !== gateLane);
         for (const lane of solidLanes) {
-          const solidKind: ObstacleKind =
-            this.rng() < 0.45 ? 'turret_blue' : this.rng() < 0.5 ? 'ac_unit' : 'block_full';
+          const solidKind: ObstacleKind = this.rng() < 0.5 ? 'turret_blue' : 'ac_unit';
           this.obstacles.push(this.createObstacle(solidKind, lane, z, surfaceY, seg.id));
         }
         const gateKind: ObstacleKind =
-          this.rng() < 0.45 ? 'barrier_low' : this.rng() < 0.55 ? 'barrier_high' : 'laser_beam';
+          lastRequiredAction === 'slide' || this.rng() < 0.62
+            ? 'barrier_low'
+            : this.rng() < 0.55
+              ? 'barrier_high'
+              : 'laser_beam';
         this.obstacles.push(this.createObstacle(gateKind, gateLane, z, surfaceY, seg.id));
+        lastRequiredAction = gateKind === 'barrier_low' ? 'jump' : 'slide';
 
         if (gateKind === 'barrier_low') {
           this.pickups.push(this.createPickup('vial', gateLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
@@ -2953,10 +2998,11 @@ export class GameLoop {
         continue;
       }
 
-      // Signature twin-core blue Oscorp turrets flanking a center vial streak.
-      if (roll < actionGateChance + 0.18) {
+      // Signature twin-core blue Oscorp turrets (full-lane blockers!) flanking a center vial streak.
+      if (roll < actionGateChance + 0.22) {
         this.obstacles.push(this.createObstacle('turret_blue', -1, z, surfaceY, seg.id));
         this.obstacles.push(this.createObstacle('turret_blue', 1, z, surfaceY, seg.id));
+        lastRequiredAction = 'lane';
         for (let k = -1; k <= 1; k++) {
           this.pickups.push(this.createPickup('vial', 0, z + k * 2.5, surfaceY + 1.05, seg.id, 1));
         }
@@ -2966,33 +3012,40 @@ export class GameLoop {
         continue;
       }
 
-      // Slide-kickable 2-across and 3-across ground trooper squads with lead-in vials!
-      if (roll < actionGateChance + 0.32 && seg.index > 1) {
+      // Slide-kickable / jump-kickable 2-across and 3-across ground trooper squads!
+      if (roll < actionGateChance + 0.36 && seg.index > 1) {
         this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.48 ? 3 : 2);
+        lastRequiredAction = 'lane';
         continue;
       }
 
-      // Guaranteed at least one fair open lane per row.
+      // Guaranteed at least one fair open lane per row with more full-lane blockers & jump-over barriers.
       const freeLane = pickRandom(this.rng, [-1, 0, 1] as const);
       const occupiedLanes = ([-1, 0, 1] as const).filter((l) => l !== freeLane);
       const twoLaneChance = clamp(0.68 + density * 0.14, 0.68, 0.88);
       const useTwo = this.rng() < twoLaneChance;
       const chosenLanes = useTwo ? occupiedLanes : [pickRandom(this.rng, occupiedLanes)];
+      let rowHadSlide = false;
+      let rowHadJump = false;
 
       for (const lane of chosenLanes) {
         const obsRoll = this.rng();
         let kind: ObstacleKind;
-        if (obsRoll < this.currentIssue.beamChance) {
+        if (obsRoll < this.currentIssue.beamChance && lastRequiredAction !== 'slide') {
           kind = 'laser_beam';
         } else if (obsRoll < this.currentIssue.beamChance + this.currentIssue.droneChance) {
           kind = 'drone_hover';
         } else if (obsRoll < this.currentIssue.beamChance + this.currentIssue.droneChance + this.currentIssue.turretChance) {
-          kind = this.rng() < 0.5 ? 'turret_red' : 'turret_blue';
+          const fullRoll = this.rng();
+          kind = fullRoll < 0.4 ? 'ac_unit' : fullRoll < 0.72 ? 'turret_blue' : 'turret_red';
         } else {
-          kind = this.rng() < 0.5 ? 'barrier_low' : 'barrier_high';
+          kind = lastRequiredAction === 'slide' || this.rng() < 0.65 ? 'barrier_low' : 'barrier_high';
         }
+        if (kind === 'laser_beam' || kind === 'barrier_high') rowHadSlide = true;
+        if (kind === 'barrier_low') rowHadJump = true;
         this.obstacles.push(this.createObstacle(kind, lane, z, surfaceY, seg.id));
       }
+      lastRequiredAction = rowHadSlide ? 'slide' : rowHadJump ? 'jump' : 'lane';
 
       // Vial line down the free lane!
       for (let v = 0; v < 3; v++) {
@@ -3009,8 +3062,10 @@ export class GameLoop {
         weaveZ < rowLimitZ - 2.3 &&
         this.rng() < weaveChance
       ) {
-        const weaveKind: ObstacleKind = this.rng() < 0.5 ? 'barrier_low' : 'barrier_high';
+        const weaveKind: ObstacleKind =
+          lastRequiredAction === 'slide' || this.rng() < 0.65 ? 'barrier_low' : 'barrier_high';
         this.obstacles.push(this.createObstacle(weaveKind, freeLane, weaveZ, this.segmentYAt(seg, weaveZ), seg.id));
+        lastRequiredAction = weaveKind === 'barrier_low' ? 'jump' : 'slide';
       }
 
       // Balanced power-up, Purple ISO-Vial, or ISO-8 spawn scaled with difficulty.
@@ -3173,7 +3228,7 @@ export class GameLoop {
       case 'barrier_low':
         height = 1.15;
         width = 2.05;
-        depth = 0.85;
+        depth = 0.32;
         destructible = true;
         requiresJump = true;
         break;
@@ -3181,7 +3236,7 @@ export class GameLoop {
         y = baseY + 1.05;
         height = 1.05;
         width = 2.15;
-        depth = 0.85;
+        depth = 0.3;
         destructible = true;
         requiresSlide = true;
         requiresAttack = false;
@@ -3189,29 +3244,32 @@ export class GameLoop {
       case 'block_full':
         height = 2.05;
         width = 1.85;
-        depth = 1.2;
+        depth = 0.8;
         destructible = true;
         isSlideKickable = true;
         break;
       case 'ac_unit':
-        height = 1.5;
+        height = 2.65;
         width = 1.85;
-        depth = 1.3;
+        depth = 0.85;
         destructible = true;
-        requiresJump = true;
+        requiresJump = false;
+        isSlideKickable = false;
         break;
       case 'turret_red':
         height = 1.75;
         width = 1.75;
-        depth = 1.35;
+        depth = 1.15;
         destructible = true;
         requiresAttack = true;
         break;
       case 'turret_blue':
-        height = 1.95;
-        width = 2.0;
-        depth = 1.5;
+        height = 2.55;
+        width = 1.95;
+        depth = 0.95;
         destructible = true;
+        requiresJump = false;
+        isSlideKickable = false;
         hp = 2;
         break;
       case 'drone_hover':
@@ -3228,7 +3286,7 @@ export class GameLoop {
         y = baseY + 1.15;
         height = 1.4;
         width = 2.25;
-        depth = 0.65;
+        depth = 0.26;
         requiresSlide = true;
         break;
       case 'vent_steam':

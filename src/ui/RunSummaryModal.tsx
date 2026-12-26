@@ -10,7 +10,7 @@ import {
   VialIcon,
 } from './ComicIcons';
 
-const DEFEAT_REASON_MAP: Record<ObstacleKind | 'gap_fall' | 'fall' | 'stumble_ko', string> = {
+const DEFEAT_REASON_MAP: Record<ObstacleKind | 'gap_fall' | 'fall' | 'swing_fall' | 'stumble_ko', string> = {
   barrier_high: 'CLIPPED OVERHEAD BARRICADE — SWIPE DOWN TO SLIDE!',
   laser_beam: 'HIT LASER BEAM — SWIPE DOWN TO SLIDE!',
   billboard: 'CLIPPED SIGNBOARD — SWIPE DOWN TO SLIDE!',
@@ -28,6 +28,7 @@ const DEFEAT_REASON_MAP: Record<ObstacleKind | 'gap_fall' | 'fall' | 'stumble_ko
   laser_web_wall: 'HIT LASER WEB — DODGE OR COUNTER!',
   gap_fall: 'FELL INTO THE CITY CANYON',
   fall: 'FELL INTO THE CITY CANYON',
+  swing_fall: 'FELL IN CHASM — HOLD TO WEB-SWING!',
   stumble_ko: 'KNOCKED OUT AFTER STUMBLE',
 };
 

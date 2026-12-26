@@ -653,13 +653,20 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'ac_unit': {
-        const boxGeo = new THREE.BoxGeometry(1.75, 1.15, 1.45);
-        this.addOutlined(g, boxGeo, this.chromeMat, [0, 0.575, 0], undefined, 1.05);
-        const grilleGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.12, 10);
+        // Tall solid full-lane industrial HVAC blocker (must switch lanes — no crawl gap, too tall to jump!).
+        const baseGeo = new THREE.BoxGeometry(1.88, 2.55, 1.05);
+        this.addOutlined(g, baseGeo, this.chromeMat, [0, 1.275, 0], undefined, 1.045);
+        const stripeGeo = new THREE.BoxGeometry(1.94, 0.34, 1.1);
+        this.addOutlined(g, stripeGeo, this.hazardMat, [0, 0.38, 0], undefined, 1.03);
+        const topStripe = new THREE.Mesh(stripeGeo, this.hazardMat);
+        topStripe.position.set(0, 2.22, 0);
+        g.add(topStripe);
+        const grilleGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.14, 10);
         const grille = new THREE.Mesh(grilleGeo, this.darkSteelMat);
-        grille.position.set(0, 1.16, 0);
-        const fan = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.08, 0.14), this.amberGlowMat);
-        fan.position.set(0, 1.24, 0);
+        grille.position.set(0, 1.48, 0.52);
+        grille.rotation.x = Math.PI * 0.5;
+        const fan = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.12, 0.12), this.amberGlowMat);
+        fan.position.set(0, 1.48, 0.58);
         g.add(grille, fan);
         rotor = fan;
         break;
