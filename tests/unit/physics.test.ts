@@ -758,7 +758,7 @@ describe('PhysicsController', () => {
     });
     const kickPhys = new PhysicsController();
     kickPhys.step(stepInput({ slide: true, segments: [seg], obstacles: [trooper], targetSpeed: 16 }));
-    expect(kickPhys.getState().slideTimer).toBeLessThan(0.36);
+    expect(kickPhys.getState().slideTimer).toBeLessThanOrEqual(0.36);
     expect(kickPhys.getState().isAttacking).toBe(true);
 
     // Swipe up near a trooper triggers a low jumping-punch instead of a full jump.
@@ -792,5 +792,72 @@ describe('PhysicsController', () => {
     expect(phys.getState().isKo).toBe(true);
     expect(phys.getState().koReason).toBe('swing_fall');
     expect(evts.some((e) => e.type === 'ko' && e.reason === 'swing_fall')).toBe(true);
+  });
+
+  it('triggers extended jumping-punch early (5.5m ahead) and punches through troopers even after landing', () => {
+    const seg = makeSegment({ id: 25, startZ: 0, length: 120, endZ: 120 });
+    const trooper = makeObstacle({
+      id: 250,
+      kind: 'block_full',
+      lane: 0,
+      y: 0,
+      z: 5.5,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const phys = new PhysicsController();
+    const evts = phys.step(
+      stepInput({ jump: true, segments: [seg], obstacles: [trooper], targetSpeed: 16 }),
+    );
+    expect(evts.some((e) => e.type === 'attack')).toBe(true);
+    expect(phys.getState().attackTimer).toBeCloseTo(0.48, 3);
+
+    // Advance until reaching the trooper (even after touchdown while attackTimer > 0).
+    let smashed = false;
+    let ko = false;
+    for (let i = 0; i < 35; i++) {
+      const stepEvts = phys.step(stepInput({ segments: [seg], obstacles: [trooper], targetSpeed: 16 }));
+      if (stepEvts.some((e) => e.type === 'smash')) smashed = true;
+      if (stepEvts.some((e) => e.type === 'ko')) ko = true;
+    }
+    expect(smashed).toBe(true);
+    expect(ko).toBe(false);
+    expect(trooper.destroyed).toBe(true);
+  });
+
+  it('allows swiping up while already airborne near a trooper and clears attack state on wall_crawl', () => {
+    const seg = makeSegment({ id: 26, startZ: 0, length: 120, endZ: 120 });
+    const trooper = makeObstacle({
+      id: 260,
+      kind: 'block_full',
+      lane: 0,
+      y: 0,
+      z: 6.0,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const phys = new PhysicsController();
+    phys.setPosition(2.0, 0, 0.8);
+    const internal = phys as unknown as { state: { isAirborne: boolean; vy: number; coyoteTimer: number } };
+    internal.state.isAirborne = true;
+    internal.state.vy = -2.0;
+    internal.state.coyoteTimer = 0;
+
+    const airEvts = phys.step(
+      stepInput({ jump: true, segments: [seg], obstacles: [trooper], targetSpeed: 16 }),
+    );
+    expect(airEvts.some((e) => e.type === 'attack')).toBe(true);
+    expect(phys.getState().isAttacking).toBe(true);
+
+    // Transitioning into wall_crawl clears isAttacking and sets activeClip === 'wall_crawl'.
+    phys.setMode('wall_crawl');
+    const wallSeg = makeSegment({ id: 27, startZ: 0, length: 120, endZ: 120, mode: 'wall_crawl' });
+    phys.step(stepInput({ segments: [wallSeg], targetSpeed: 16 }));
+    expect(phys.getState().isAttacking).toBe(false);
+    expect(phys.getState().activeClip).toBe('wall_crawl');
   });
 });

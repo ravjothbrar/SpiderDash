@@ -355,6 +355,9 @@ export class PhysicsController {
       this.state.slideTimer = 0;
       this.state.isFlipping = false;
       this.state.flipTimer = 0;
+      this.state.isAttacking = false;
+      this.state.attackTimer = 0;
+      this.state.stumbleDipTimer = 0;
       this.state.vy = 0;
       this.state.height = PLAYER_HEIGHT;
     } else if (mode === 'free_fall') {
@@ -711,7 +714,7 @@ export class PhysicsController {
     lane: LaneIndex,
     z: number,
   ): ObstacleEntity | null {
-    const reach = Math.max(4.6, this.state.speed * 0.28);
+    const reach = Math.max(6.4, this.state.speed * 0.36);
     for (let i = 0; i < obstacles.length; i++) {
       const obs = obstacles[i];
       if (obs.destroyed || obs.hit) continue;
@@ -719,7 +722,7 @@ export class PhysicsController {
         Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red';
       if (!kickable) continue;
       if (obs.lane !== 'all' && obs.lane !== lane) continue;
-      if (obs.z >= z - 0.5 && obs.z <= z + reach) {
+      if (obs.z >= z - 1.0 && obs.z <= z + reach) {
         return obs;
       }
     }
@@ -754,7 +757,24 @@ export class PhysicsController {
       }
     }
 
-    // Jump or short 0.6x jumping-punch when swiping up near a kickable enemy.
+    // Also allow swiping up while already airborne right before a kickable enemy to punch through!
+    if (input.jump && s.isAirborne && s.coyoteTimer <= 0) {
+      const airEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
+      if (airEnemy) {
+        s.isAttacking = true;
+        s.attackTimer = 0.48;
+        events.push({
+          type: 'attack',
+          x: s.x,
+          y: s.y,
+          z: s.distance,
+          lane: s.lane,
+          clipHint: 'attack',
+        });
+      }
+    }
+
+    // Jump or short jumping-punch when swiping up near a kickable enemy.
     if (input.jump && (!s.isAirborne || s.coyoteTimer > 0)) {
       const isRampLaunch = this.lastRampSlope > 0.04;
       const nearbyEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
@@ -769,8 +789,8 @@ export class PhysicsController {
 
       if (nearbyEnemy && !lowBarrierAhead && !isRampLaunch) {
         s.isAttacking = true;
-        s.attackTimer = 0.38;
-        s.vy = 6.2;
+        s.attackTimer = 0.48;
+        s.vy = 7.4;
         s.isFlipping = false;
         s.flipTimer = 0;
         events.push({
@@ -806,7 +826,7 @@ export class PhysicsController {
       }
     }
 
-    // Slide / Fast-Fall Slam (or shortened 0.6x kick when swiping down near an enemy).
+    // Slide / Fast-Fall Slam (or shortened kick when swiping down near an enemy).
     if (input.slide) {
       if (s.isAirborne) {
         if (!s.isFastFalling) {
@@ -825,13 +845,13 @@ export class PhysicsController {
         }
       } else {
         const nearbyEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
-        const kickDur = SLIDE_DURATION * 0.6;
+        const kickDur = Math.max(0.36, SLIDE_DURATION * 0.65);
         s.isSliding = true;
         s.slideTimer = nearbyEnemy ? kickDur : SLIDE_DURATION;
         s.height = SLIDE_HEIGHT;
         if (nearbyEnemy) {
           s.isAttacking = true;
-          s.attackTimer = kickDur;
+          s.attackTimer = 0.38;
         }
         events.push({
           type: 'slide',
@@ -1382,7 +1402,8 @@ export class PhysicsController {
           (s.isAttacking || s.isFastFalling) &&
           (obs.requiresAttack || ATTACK_SMASHABLE.has(obs.kind));
         const slideKickSmash = s.isSliding && kickableTarget;
-        const jumpKickSmash = s.isAirborne && s.runMode === 'rooftop' && kickableTarget;
+        const jumpKickSmash =
+          (s.isAttacking || (s.isAirborne && s.runMode === 'rooftop')) && kickableTarget;
         const isSwingDrone = s.runMode === 'web_swing' && obs.kind === 'drone_hover';
         const aerialJumpSmash =
           (isSwingDrone

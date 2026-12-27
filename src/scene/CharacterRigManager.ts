@@ -845,10 +845,22 @@ class ManagedCharacterInstance implements CharacterInstance {
     const speed = opts?.speed ?? 1.0;
 
     if (this.activeAction === action && !opts?.forceRestart) {
+      action.enabled = true;
+      if (!action.isRunning()) {
+        action.play();
+      }
       action.setEffectiveTimeScale(speed);
       return;
     }
 
+    for (const other of this.actions.values()) {
+      if (other !== action && other !== this.activeAction) {
+        other.stop();
+      }
+    }
+
+    action.stopFading();
+    action.enabled = true;
     action.reset();
     action.setEffectiveTimeScale(speed);
     action.setEffectiveWeight(1);
@@ -856,6 +868,8 @@ class ManagedCharacterInstance implements CharacterInstance {
     action.clampWhenFinished = !isLoop;
 
     if (this.activeAction && fadeSec > 0) {
+      this.activeAction.stopFading();
+      this.activeAction.enabled = true;
       this.activeAction.crossFadeTo(action, fadeSec, false);
       action.play();
     } else {

@@ -1326,6 +1326,8 @@ export class GameLoop {
       this.modeBannerTimer = 2.6;
       this.hudDirty = true;
     } else if (mode === 'wall_crawl') {
+      this.activeOverrideClip = null;
+      this.overrideClipTimerSec = 0;
       this.modeBanner = 'WALL-CRAWL! SWIPE LEFT / RIGHT';
       this.modeBannerTimer = 2.6;
       this.hudDirty = true;

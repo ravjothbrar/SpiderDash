@@ -361,23 +361,7 @@ export function HangarScreen({
               )}
             </div>
 
-            <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.38, color: '#2b283b' }}>
-              {selectedDef.bio}
-            </p>
-
-            <div className="sd-perk-box">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <BoltIcon size={15} />
-                <span className="sd-crisp-label" style={{ fontSize: '0.86rem' }}>
-                  PERK: {selectedDef.perk.label} (+{perkValue})
-                </span>
-              </div>
-              <div style={{ fontSize: '0.78rem', color: '#2e3a57', fontWeight: 600, marginTop: 2 }}>
-                {selectedDef.perk.description}
-              </div>
-            </div>
-
-            {/* Action Buttons: Unlock vs Equip / Upgrade */}
+            {/* Action Buttons: positioned directly below name/level for immediate visibility */}
             {!selectedUnlocked ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {selectedDef.unlock.method === 'vials' && selectedDef.unlock.vialCost !== undefined ? (
@@ -416,7 +400,7 @@ export function HangarScreen({
                   disabled={isSelectedEquipped}
                   style={{ flex: '1 1 180px', padding: '9px 14px', fontSize: '0.96rem', opacity: isSelectedEquipped ? 0.96 : undefined, filter: isSelectedEquipped ? 'none' : undefined }}
                 >
-                  <span>{isSelectedEquipped ? '✓ EQUIPPED' : 'SELECT CHARACTER'}</span>
+                  <span>{isSelectedEquipped ? '✓ SELECTED' : 'SELECT THIS CHARACTER'}</span>
                 </button>
 
                 {selectedLevel < selectedDef.maxLevel ? (
@@ -446,11 +430,27 @@ export function HangarScreen({
                 )}
               </div>
             )}
+
+            <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.38, color: '#2b283b' }}>
+              {selectedDef.bio}
+            </p>
+
+            <div className="sd-perk-box">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <BoltIcon size={15} />
+                <span className="sd-crisp-label" style={{ fontSize: '0.86rem' }}>
+                  PERK: {selectedDef.perk.label} (+{perkValue})
+                </span>
+              </div>
+              <div style={{ fontSize: '0.78rem', color: '#2e3a57', fontWeight: 600, marginTop: 2 }}>
+                {selectedDef.perk.description}
+              </div>
+            </div>
           </div>
         </section>
       </div>
 
-      {/* Bottom Single-Character Equipped Bar */}
+      {/* Bottom Pinned Action Bar — always shows SELECT / UNLOCK / PLAY for the viewed character without scrolling */}
       <footer className="sd-equipped-bar">
         <button
           type="button"
@@ -460,28 +460,73 @@ export function HangarScreen({
             setSelectedId(activeId);
           }}
         >
-          <CharacterEmblem id={activeId} size={42} />
-          <div style={{ textAlign: 'left', lineHeight: 1.15 }}>
+          <CharacterEmblem id={selectedId} size={40} />
+          <div style={{ textAlign: 'left', lineHeight: 1.15, minWidth: 0 }}>
             <div className="sd-equipped-kicker">
-              EQUIPPED • LV.{activeLevel} • ×{activeMult.toFixed(2)}
+              {isSelectedEquipped
+                ? `✓ EQUIPPED • LV.${activeLevel} • ×${activeMult.toFixed(2)}`
+                : selectedUnlocked
+                  ? `VIEWING • LV.${selectedLevel} • ×${selectedMult.toFixed(2)}`
+                  : 'LOCKED CHARACTER'}
             </div>
-            <div className="sd-crisp-label" style={{ fontSize: '0.98rem', color: '#111' }}>
-              {activeDef.name}
-            </div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#46415c' }}>
-              PERK: {activeDef.perk.label}
+            <div className="sd-crisp-label" style={{ fontSize: '0.94rem', color: '#111', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {selectedDef.name}
             </div>
           </div>
         </button>
 
-        <button
-          type="button"
-          className="comic-btn comic-btn-green sd-equipped-play-btn"
-          onClick={onPlayNow}
-        >
-          <PlayIcon size={18} />
-          <span>PLAY AS {activeDef.shortName.toUpperCase()}</span>
-        </button>
+        <div className="sd-equipped-actions">
+          {!selectedUnlocked ? (
+            selectedDef.unlock.method === 'vials' && selectedDef.unlock.vialCost !== undefined ? (
+              <button
+                type="button"
+                className="comic-btn comic-btn-yellow sd-equipped-play-btn"
+                onClick={handleUnlock}
+                disabled={save.vials < selectedDef.unlock.vialCost}
+              >
+                <VialIcon size={16} />
+                <span>UNLOCK ({selectedDef.unlock.vialCost})</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="comic-btn comic-btn-purple sd-equipped-play-btn"
+                onClick={onOpenSettings}
+              >
+                <LockIcon size={15} />
+                <span>OPEN SANDBOX</span>
+              </button>
+            )
+          ) : !isSelectedEquipped ? (
+            <>
+              <button
+                type="button"
+                className="comic-btn comic-btn-blue sd-equipped-select-btn"
+                onClick={handleEquipCharacter}
+              >
+                <span>SELECT THIS CHARACTER</span>
+              </button>
+              <button
+                type="button"
+                className="comic-btn comic-btn-green sd-equipped-quick-play"
+                onClick={onPlayNow}
+                aria-label={`Play as ${activeDef.shortName}`}
+              >
+                <PlayIcon size={16} />
+                <span>PLAY</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="comic-btn comic-btn-green sd-equipped-play-btn"
+              onClick={onPlayNow}
+            >
+              <PlayIcon size={18} />
+              <span>✓ SELECTED • PLAY</span>
+            </button>
+          )}
+        </div>
       </footer>
     </div>
   );
