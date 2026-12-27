@@ -1126,7 +1126,8 @@ export class SpiderDashGame implements GameHostAdapter {
         const py = phys.y;
         const heroDef = getCharacterDef(hud.activeCharacterId);
         const isGliderHero = heroDef.traversalStyle === 'glider';
-        hero.root.position.set(px, py, 0);
+        const isWallCrawling = phys.runMode === 'wall_crawl' && !isGliderHero;
+        hero.root.position.set(px, isWallCrawling ? py - 0.18 : py, 0);
         hero.root.rotation.set(0, Math.PI, 0);
 
         const wasAirborne = this.prevAirborne;
@@ -1155,7 +1156,7 @@ export class SpiderDashGame implements GameHostAdapter {
         else if (activeClip === 'fast_fall') leanForward = 0.38;
         else if (activeClip === 'free_fall') leanForward = 0.45;
         else if (activeClip === 'web_swing') leanForward = 0.22;
-        else if (activeClip === 'wall_crawl') leanForward = 0.28;
+        else if (activeClip === 'wall_crawl') leanForward = 1.02;
         hero.setProceduralPose(leanForward, isGliderHero ? bankRoll * 1.15 : bankRoll);
 
         const shield = hud.activePowerUps.find((p) => p.type === 'shield');
@@ -1176,7 +1177,12 @@ export class SpiderDashGame implements GameHostAdapter {
         const ringOpacity = isMidAirMode ? 0 : clamp(1 - altAboveDeck / 3.2, 0, 1);
         hero.setInvulnerableFlash(hud.invulnerable && hud.screen === 'playing', ringOpacity);
 
-        const clipSpeed = activeClip === 'run' ? clamp(phys.speed / 22, 0.78, 1.48) : 1.0;
+        let clipSpeed = 1.0;
+        if (activeClip === 'run') clipSpeed = clamp(phys.speed / 22, 0.78, 1.48);
+        else if (activeClip === 'jump') clipSpeed = 1.22;
+        else if (activeClip === 'attack') clipSpeed = 1.55;
+        else if (activeClip === 'slide') clipSpeed = phys.isAttacking ? 1.55 : 1.12;
+        else if (activeClip === 'wall_crawl') clipSpeed = clamp(phys.speed / 15, 1.1, 1.6);
         hero.playClip(activeClip, { speed: clipSpeed });
 
         if (phys.isSliding && !phys.isAirborne && hud.screen === 'playing') {

@@ -488,10 +488,10 @@ describe('PhysicsController', () => {
     const airtime = ticks * DT;
     const ascentSec = apexTick * DT;
     const descentSec = (ticks - apexTick) * DT;
-    expect(maxY).toBeGreaterThanOrEqual(2.4);
-    expect(maxY).toBeLessThanOrEqual(2.9);
-    expect(airtime).toBeGreaterThanOrEqual(0.68);
-    expect(airtime).toBeLessThanOrEqual(0.8);
+    expect(maxY).toBeGreaterThanOrEqual(2.0);
+    expect(maxY).toBeLessThanOrEqual(2.4);
+    expect(airtime).toBeGreaterThanOrEqual(0.58);
+    expect(airtime).toBeLessThanOrEqual(0.67);
     expect(Math.abs(ascentSec - descentSec)).toBeLessThanOrEqual(0.05);
   });
 
@@ -669,11 +669,13 @@ describe('PhysicsController', () => {
     expect(fallPhys.getState().isKo).toBe(true);
     expect(fallPhys.getState().koReason).toBe('swing_fall');
 
-    // Holding to swing keeps the player alive past 2.2s.
+    // Rhythmic swinging (release/re-grab) keeps the player alive past 2.2s.
     const swingPhys = new PhysicsController();
     swingPhys.setMode('web_swing');
     for (let i = 0; i < 180; i++) {
-      swingPhys.step(stepInput({ holdActive: true, segments: [swingSeg], targetSpeed: 16, dt: 1 / 60 }));
+      swingPhys.step(
+        stepInput({ holdActive: i % 50 < 28, segments: [swingSeg], targetSpeed: 16, dt: 1 / 60 }),
+      );
     }
     expect(swingPhys.getState().isKo).toBe(false);
 
@@ -702,10 +704,93 @@ describe('PhysicsController', () => {
       requiresSlide: true,
     });
     const phys = new PhysicsController();
-    // Place player 0.45m ahead of the bar center (bar front is at 9.85, player + 0.14 = 9.69 < 9.85).
+    // Place player 0.45m ahead of the bar center (bar front is at 9.85, player + 0.07 = 9.62 < 9.85).
     phys.setPosition(9.55, 0, 0);
     const evts = phys.step(stepInput({ segments: [seg], obstacles: [bar], targetSpeed: 0, dt: 0 }));
     expect(evts.some((e) => e.type === 'ko')).toBe(false);
     expect(phys.getState().isKo).toBe(false);
+
+    // Standing 0.35m ahead of a kickable trooper also does not KO early.
+    const enemy = makeObstacle({
+      id: 221,
+      kind: 'block_full',
+      lane: 0,
+      y: 0,
+      z: 10.0,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const physE = new PhysicsController();
+    physE.setPosition(9.65, 0, 0);
+    const evtsE = physE.step(stepInput({ segments: [seg], obstacles: [enemy], targetSpeed: 0, dt: 0 }));
+    expect(evtsE.some((e) => e.type === 'ko')).toBe(false);
+    expect(physE.getState().isKo).toBe(false);
+  });
+
+  it('shortens jump airtime by ~15% and triggers shortened 0.6x kick & jumping-punch near enemies', () => {
+    const seg = makeSegment({ id: 23, startZ: 0, length: 120, endZ: 120 });
+
+    // Measure full jump airtime (should be ~0.626s, down from 0.74s).
+    const jumpPhys = new PhysicsController();
+    jumpPhys.step(stepInput({ jump: true, holdActive: true, segments: [seg], targetSpeed: 16 }));
+    let ticks = 1;
+    while (jumpPhys.getState().isAirborne && ticks < 80) {
+      jumpPhys.step(stepInput({ holdActive: true, segments: [seg], targetSpeed: 16 }));
+      ticks += 1;
+    }
+    const airtimeSec = ticks / 60;
+    expect(airtimeSec).toBeGreaterThan(0.58);
+    expect(airtimeSec).toBeLessThan(0.66);
+
+    // Swipe down near a trooper uses shortened 0.6x slide duration (0.33s).
+    const trooper = makeObstacle({
+      id: 230,
+      kind: 'block_full',
+      lane: 0,
+      y: 0,
+      z: 3.5,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const kickPhys = new PhysicsController();
+    kickPhys.step(stepInput({ slide: true, segments: [seg], obstacles: [trooper], targetSpeed: 16 }));
+    expect(kickPhys.getState().slideTimer).toBeLessThan(0.36);
+    expect(kickPhys.getState().isAttacking).toBe(true);
+
+    // Swipe up near a trooper triggers a low jumping-punch instead of a full jump.
+    const punchTrooper = makeObstacle({
+      id: 231,
+      kind: 'block_full',
+      lane: 0,
+      y: 0,
+      z: 3.5,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const punchPhys = new PhysicsController();
+    const punchEvts = punchPhys.step(
+      stepInput({ jump: true, segments: [seg], obstacles: [punchTrooper], targetSpeed: 16 }),
+    );
+    expect(punchEvts.some((e) => e.type === 'attack')).toBe(true);
+    expect(punchEvts.some((e) => e.type === 'jump')).toBe(false);
+    expect(punchPhys.getState().isAttacking).toBe(true);
+    expect(punchPhys.getState().vy).toBeLessThan(8);
+  });
+
+  it('KOs immediately when hitting the floor during web_swing regardless of timing', () => {
+    const swingSeg = makeSegment({ id: 24, startZ: 0, length: 120, endZ: 120, mode: 'web_swing' });
+    const phys = new PhysicsController();
+    phys.setMode('web_swing');
+    phys.setPosition(0, 0, 0.2);
+    const evts = phys.step(stepInput({ holdActive: false, segments: [swingSeg], targetSpeed: 16, dt: 1 / 60 }));
+    expect(phys.getState().isKo).toBe(true);
+    expect(phys.getState().koReason).toBe('swing_fall');
+    expect(evts.some((e) => e.type === 'ko' && e.reason === 'swing_fall')).toBe(true);
   });
 });

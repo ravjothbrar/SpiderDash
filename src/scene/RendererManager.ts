@@ -798,16 +798,16 @@ export class RendererManager {
         break;
       }
       case 'wall_crawl': {
-        const backDist = THREE.MathUtils.lerp(5.4, 7.0, portrait);
+        const backDist = THREE.MathUtils.lerp(4.8, 6.2, portrait);
         this.desiredCamPos.set(
           px * 0.72,
-          py + 0.85 + portrait * 0.25,
+          py + 3.9 + portrait * 0.4,
           pz - fSign * backDist,
         );
         this.desiredLookAt.set(
-          px * 0.5,
-          py + 3.9,
-          pz + fSign * 6.0,
+          px * 0.55,
+          py + 0.35,
+          pz + fSign * 11.5,
         );
         targetFov = THREE.MathUtils.lerp(68, 78, portrait) + speedRatio * 3.0;
         targetRoll = -laneNorm * 0.045;

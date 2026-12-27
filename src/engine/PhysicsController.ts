@@ -33,12 +33,13 @@ export const PLAYER_HALF_DEPTH = 0.42;
 /** Slide duration (seconds). */
 export const SLIDE_DURATION = 0.55;
 
-/** Jump & vertical physics tuning (completely symmetric parabolic arc: ~2.74m peak, ~0.74s airtime). */
-export const JUMP_VELOCITY = 14.8;
+/** Jump & vertical physics tuning (symmetric parabolic arc: ~2.25m peak, ~0.626s airtime — ~15% shorter). */
+export const JUMP_VELOCITY = 14.4;
 export const RAMP_LAUNCH_VELOCITY = 17.2;
-export const GRAVITY = -40;
+export const GRAVITY = -46;
 export const FAST_FALL_ACCEL = -58;
 export const SHORT_HOP_GRAVITY_MULT = 1.0;
+export const SWING_DEATH_FLOOR_Y = 0.35;
 
 /** Forgiveness windows. */
 export const COYOTE_TIME = 0.1;
@@ -705,6 +706,42 @@ export class PhysicsController {
     return false;
   }
 
+  private findNearbyKickableEnemy(
+    obstacles: ObstacleEntity[],
+    lane: LaneIndex,
+    z: number,
+  ): ObstacleEntity | null {
+    const reach = Math.max(4.6, this.state.speed * 0.28);
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      if (obs.destroyed || obs.hit) continue;
+      const kickable =
+        Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red';
+      if (!kickable) continue;
+      if (obs.lane !== 'all' && obs.lane !== lane) continue;
+      if (obs.z >= z - 0.5 && obs.z <= z + reach) {
+        return obs;
+      }
+    }
+    return null;
+  }
+
+  private hasNearbyLowBarrier(
+    obstacles: ObstacleEntity[],
+    lane: LaneIndex,
+    z: number,
+  ): boolean {
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      if (obs.destroyed || !obs.requiresJump) continue;
+      if (obs.lane !== 'all' && obs.lane !== lane) continue;
+      if (obs.z >= z - 0.3 && obs.z <= z + 3.8) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private stepRooftopActions(input: PhysicsStepInput, dt: number, events: PhysicsEvent[]): void {
     const s = this.state;
 
@@ -717,39 +754,59 @@ export class PhysicsController {
       }
     }
 
-    // Jump (allowed when grounded or inside coyote-time window; cancels slide!).
+    // Jump or short 0.6x jumping-punch when swiping up near a kickable enemy.
     if (input.jump && (!s.isAirborne || s.coyoteTimer > 0)) {
+      const isRampLaunch = this.lastRampSlope > 0.04;
+      const nearbyEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
+      const lowBarrierAhead = this.hasNearbyLowBarrier(input.obstacles, s.targetLane, s.distance);
+
       s.isSliding = false;
       s.slideTimer = 0;
       s.height = PLAYER_HEIGHT;
       s.isAirborne = true;
       s.isFastFalling = false;
       s.coyoteTimer = 0;
-      const isRampLaunch = this.lastRampSlope > 0.04;
-      s.vy = isRampLaunch ? RAMP_LAUNCH_VELOCITY : JUMP_VELOCITY;
-      s.isFlipping = isRampLaunch;
-      s.flipTimer = isRampLaunch ? 0.50 : 0;
-      events.push({
-        type: 'jump',
-        x: s.x,
-        y: s.y,
-        z: s.distance,
-        lane: s.lane,
-        clipHint: isRampLaunch ? 'flip' : 'jump',
-      });
-      if (isRampLaunch) {
+
+      if (nearbyEnemy && !lowBarrierAhead && !isRampLaunch) {
+        s.isAttacking = true;
+        s.attackTimer = 0.38;
+        s.vy = 6.2;
+        s.isFlipping = false;
+        s.flipTimer = 0;
         events.push({
-          type: 'flip',
+          type: 'attack',
           x: s.x,
           y: s.y,
           z: s.distance,
           lane: s.lane,
-          clipHint: 'flip',
+          clipHint: 'attack',
         });
+      } else {
+        s.vy = isRampLaunch ? RAMP_LAUNCH_VELOCITY : JUMP_VELOCITY;
+        s.isFlipping = isRampLaunch;
+        s.flipTimer = isRampLaunch ? 0.5 : 0;
+        events.push({
+          type: 'jump',
+          x: s.x,
+          y: s.y,
+          z: s.distance,
+          lane: s.lane,
+          clipHint: isRampLaunch ? 'flip' : 'jump',
+        });
+        if (isRampLaunch) {
+          events.push({
+            type: 'flip',
+            x: s.x,
+            y: s.y,
+            z: s.distance,
+            lane: s.lane,
+            clipHint: 'flip',
+          });
+        }
       }
     }
 
-    // Slide / Fast-Fall Slam.
+    // Slide / Fast-Fall Slam (or shortened 0.6x kick when swiping down near an enemy).
     if (input.slide) {
       if (s.isAirborne) {
         if (!s.isFastFalling) {
@@ -767,9 +824,15 @@ export class PhysicsController {
           });
         }
       } else {
+        const nearbyEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
+        const kickDur = SLIDE_DURATION * 0.6;
         s.isSliding = true;
-        s.slideTimer = SLIDE_DURATION;
+        s.slideTimer = nearbyEnemy ? kickDur : SLIDE_DURATION;
         s.height = SLIDE_HEIGHT;
+        if (nearbyEnemy) {
+          s.isAttacking = true;
+          s.attackTimer = kickDur;
+        }
         events.push({
           type: 'slide',
           x: s.x,
@@ -882,7 +945,7 @@ export class PhysicsController {
         });
       }
 
-      // Mandatory web-swing: must attach a web within 2.2s or fall into the chasm!
+      // Mandatory web-swing: hit the floor at ANY time OR fail to attach within 2.2s -> KO!
       s.swingUnattachedTimer += dt;
       s.vy += -14.5 * dt;
       s.y += s.vy * dt;
@@ -892,7 +955,7 @@ export class PhysicsController {
           s.y = 1.8;
           s.vy = Math.max(s.vy, 5.2);
         }
-      } else if (s.swingUnattachedTimer >= 2.2) {
+      } else if (s.y <= SWING_DEATH_FLOOR_Y || s.swingUnattachedTimer >= 2.2) {
         s.isKo = true;
         s.koReason = 'swing_fall';
         events.push({
@@ -911,6 +974,20 @@ export class PhysicsController {
         s.y = SWING_MAX_CEILING;
         s.vy = Math.min(s.vy, 0);
       }
+    }
+
+    if (!input.tutorialSafe && !input.invulnerable && s.y <= SWING_DEATH_FLOOR_Y) {
+      s.isKo = true;
+      s.koReason = 'swing_fall';
+      events.push({
+        type: 'ko',
+        x: s.x,
+        y: s.y,
+        z: s.distance,
+        lane: s.lane,
+        reason: 'swing_fall',
+        clipHint: 'ko',
+      });
     }
   }
 
@@ -1271,7 +1348,7 @@ export class PhysicsController {
 
       const obsX = getObstacleCenterX(obs);
       const halfW = getObstacleHalfWidth(obs);
-      const halfD = Math.max(0.12, obs.depth * 0.5);
+      const halfD = Math.max(0.08, obs.depth * 0.5);
       const obsMinX = obsX - halfW;
       const obsMaxX = obsX + halfW;
       const obsMinY = obs.y;
@@ -1283,24 +1360,27 @@ export class PhysicsController {
       const sweptMinZ = Math.min(obsMinZ, prevObsZ - halfD);
       const sweptMaxZ = Math.max(obsMaxZ, prevObsZ + halfD);
 
-      // Give jump/slide barricades a tighter front contact depth so players can react closer to the bar.
-      const frontHalfDepth = obs.requiresSlide || obs.requiresJump ? 0.14 : PLAYER_HALF_DEPTH;
+      const kickableTarget =
+        Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red';
+      // Tight physical contact depths: only collide when physically reaching the bar or enemy.
+      const frontHalfDepth =
+        obs.requiresSlide || obs.requiresJump ? 0.07 : kickableTarget ? 0.12 : 0.24;
+      const backHalfDepth =
+        obs.requiresSlide || obs.requiresJump ? 0.14 : kickableTarget ? 0.2 : PLAYER_HALF_DEPTH;
       const overlapZ =
         s.distance + frontHalfDepth >= sweptMinZ &&
-        s.prevDistance - PLAYER_HALF_DEPTH <= sweptMaxZ;
+        s.prevDistance - backHalfDepth <= sweptMaxZ;
       const overlapX = playerMaxX > obsMinX && playerMinX < obsMaxX;
       const overlapY = playerMaxY > obsMinY && playerMinY < obsMaxY;
 
       if (!obs.hit && overlapZ && overlapX && overlapY) {
-        // Check smash via Spiked Web-Gauntlets, active Attack, Fast-Fall, Slide-Kick, Jump-Kick, or Aerial Takedown.
+        // Check smash via Spiked Web-Gauntlets, active Attack, Fast-Fall, Slide-Kick, Jump-Punch, or Aerial Takedown.
         const gauntletSmash =
           Boolean(input.gauntletsActive) &&
           (obs.destructible || GAUNTLET_SMASHABLE.has(obs.kind));
         const attackSmash =
           (s.isAttacking || s.isFastFalling) &&
           (obs.requiresAttack || ATTACK_SMASHABLE.has(obs.kind));
-        const kickableTarget =
-          Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red';
         const slideKickSmash = s.isSliding && kickableTarget;
         const jumpKickSmash = s.isAirborne && s.runMode === 'rooftop' && kickableTarget;
         const isSwingDrone = s.runMode === 'web_swing' && obs.kind === 'drone_hover';
@@ -1313,9 +1393,6 @@ export class PhysicsController {
         if (gauntletSmash || attackSmash || slideKickSmash || jumpKickSmash || aerialJumpSmash) {
           obs.hit = true;
           obs.destroyed = true;
-          if (jumpKickSmash) {
-            s.vy = Math.max(s.vy, 4.5);
-          }
           const isTurret = obs.kind === 'turret_blue' || obs.kind === 'turret_red';
           const isKick = slideKickSmash || jumpKickSmash || aerialJumpSmash;
           events.push({

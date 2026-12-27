@@ -21,6 +21,13 @@ export interface CharacterTheme {
   };
   /** Optional billboard texture set override. */
   billboardSet?: ThemeBillboardSetKey;
+  /** Optional 3D deck, parapet, and facade styling overrides. */
+  deckColor?: string;
+  parapetColor?: string;
+  facadeTint?: string;
+  facadeEmissive?: string;
+  facadeEmissiveIntensity?: number;
+  forceFacadeStyle?: 'neon' | 'watercolor';
   /** Shows the comic Sikh Golden Temple (Harmandir Sahib) skyline landmark. */
   showGoldenTemple?: boolean;
 }
@@ -48,7 +55,7 @@ export const CHARACTER_THEMES: Record<CharacterId, CharacterTheme> = {
   },
   'spider-gwen': {
     id: 'spider-gwen',
-    canvasFilter: 'saturate(1.24) contrast(1.08)',
+    canvasFilter: 'saturate(1.36) contrast(1.08)',
     overlayClass: 'sd-theme-gwen',
     hudTag: 'EARTH-65 // GWEN PALETTE',
     accentHex: '#ff5cc8',
@@ -58,8 +65,14 @@ export const CHARACTER_THEMES: Record<CharacterId, CharacterTheme> = {
       horizon: '#ff5cc8',
       bottom: '#ffffff',
       fog: '#e4b8ff',
-      blend: 0.56,
+      blend: 0.72,
     },
+    deckColor: '#f5e6ff',
+    parapetColor: '#ff48b8',
+    facadeTint: '#f0abfc',
+    facadeEmissive: '#c026d3',
+    facadeEmissiveIntensity: 0.32,
+    forceFacadeStyle: 'watercolor',
     billboardSet: 'earth65',
   },
   miles_morales: {
@@ -95,7 +108,7 @@ export const CHARACTER_THEMES: Record<CharacterId, CharacterTheme> = {
   },
   iron_spider: {
     id: 'iron_spider',
-    canvasFilter: 'contrast(1.12) saturate(1.28)',
+    canvasFilter: 'contrast(1.14) saturate(1.32)',
     overlayClass: 'sd-theme-iron',
     hudTag: 'STARK IND. // MARK L — "TRY NOT TO SCRATCH IT, KID."',
     accentHex: '#38f6ff',
@@ -105,8 +118,14 @@ export const CHARACTER_THEMES: Record<CharacterId, CharacterTheme> = {
       horizon: '#f5b72f',
       bottom: '#0a1220',
       fog: '#22658a',
-      blend: 0.46,
+      blend: 0.68,
     },
+    deckColor: '#162d47',
+    parapetColor: '#38f6ff',
+    facadeTint: '#6ee7ff',
+    facadeEmissive: '#0ea5e9',
+    facadeEmissiveIntensity: 0.38,
+    forceFacadeStyle: 'neon',
     billboardSet: 'stark',
   },
   indian_spiderman: {

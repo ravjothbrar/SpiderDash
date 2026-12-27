@@ -3226,25 +3226,25 @@ export class GameLoop {
 
     switch (kind) {
       case 'barrier_low':
-        height = 1.15;
-        width = 2.05;
-        depth = 0.32;
+        height = 0.96;
+        width = 1.78;
+        depth = 0.22;
         destructible = true;
         requiresJump = true;
         break;
       case 'barrier_high':
-        y = baseY + 1.05;
-        height = 1.05;
-        width = 2.15;
-        depth = 0.3;
+        y = baseY + 1.12;
+        height = 0.95;
+        width = 1.82;
+        depth = 0.2;
         destructible = true;
         requiresSlide = true;
         requiresAttack = false;
         break;
       case 'block_full':
-        height = 2.05;
-        width = 1.85;
-        depth = 0.8;
+        height = 1.75;
+        width = 1.05;
+        depth = 0.4;
         destructible = true;
         isSlideKickable = true;
         break;
@@ -3257,9 +3257,9 @@ export class GameLoop {
         isSlideKickable = false;
         break;
       case 'turret_red':
-        height = 1.75;
-        width = 1.75;
-        depth = 1.15;
+        height = 1.6;
+        width = 1.35;
+        depth = 0.65;
         destructible = true;
         requiresAttack = true;
         break;
@@ -3283,10 +3283,10 @@ export class GameLoop {
         break;
       case 'laser_beam':
       case 'billboard':
-        y = baseY + 1.15;
-        height = 1.4;
-        width = 2.25;
-        depth = 0.26;
+        y = baseY + 1.16;
+        height = 1.25;
+        width = 1.9;
+        depth = 0.18;
         requiresSlide = true;
         break;
       case 'vent_steam':

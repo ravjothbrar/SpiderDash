@@ -1922,33 +1922,28 @@ export class CityBuilder {
     this.goldenTempleGroup.visible = Boolean(
       theme?.showGoldenTemple || this.currentDimension === 'mumbattan_festival',
     );
-  }
 
-  /** Switches skyline/deck/sky-dome art direction for the active DimensionId. */
-  setDimension(id: DimensionId, visuals?: DimensionVisualProfile): void {
-    const v = visuals ?? DIMENSION_VISUALS[id];
-    this.currentDimension = id;
-    this.currentWeather = v.weather;
+    // Character theme surface overrides (cleanly restored to dimension palette for Classic/null).
+    this.deckMat.color.set(theme?.deckColor ?? v.deckBase);
+    this.parapetMat.color.set(theme?.parapetColor ?? v.parapetColor);
+    const facadeColor = theme?.facadeTint ?? '#ffffff';
+    const facadeEmissive = theme?.facadeEmissive ?? '#000000';
+    const facadeEmissiveInt = theme?.facadeEmissiveIntensity ?? 0;
+    this.bodyMat.color.set(facadeColor);
+    this.bodyMat.emissive.set(facadeEmissive);
+    this.bodyMat.emissiveIntensity = facadeEmissiveInt * 0.65;
+    for (const fm of this.facadeMats) {
+      fm.color.set(facadeColor);
+      fm.emissive.set(facadeEmissive);
+      fm.emissiveIntensity = facadeEmissiveInt;
+    }
 
-    this.targetSunColor.set(v.sunDiskColor);
-    this.targetSunDir.set(v.sunDirection[0], v.sunDirection[1], v.sunDirection[2]).normalize();
-    this.applyDimensionAndThemeColors(v);
-
-    this.deckMat.color.set(v.deckBase);
-    this.parapetMat.color.set(v.parapetColor);
-    this.inkMat.color.set(v.inkColor);
-    this.cityGroundMat.color.set(v.hemiGroundColor).multiplyScalar(0.62);
-    const vatColors = getTunnelVatColors(id);
-    this.tunnelLiquidMat.color.set(vatColors.liquid);
-    this.tunnelLiquidMat.emissive.set(vatColors.emissive);
-    this.tunnelAccentMat.color.set(vatColors.accent);
-    const mutagenColors = getMutagenPoolColors(id);
-    this.mutagenPoolMat.color.set(mutagenColors.color);
-    this.mutagenPoolMat.emissive.set(mutagenColors.emissive);
-    this.mutagenGrateMat.color.set(mutagenColors.grate);
-
-    // Swap rooftop facade texture to match dimension architecture.
-    if (id === 'earth65_watercolor') {
+    const id = this.currentDimension;
+    if (theme?.forceFacadeStyle === 'neon') {
+      this.bodyMat.map = this.textures.neonFacade;
+    } else if (theme?.forceFacadeStyle === 'watercolor') {
+      this.bodyMat.map = this.textures.watercolorFacade;
+    } else if (id === 'earth65_watercolor') {
       this.bodyMat.map = this.textures.watercolorFacade;
     } else if (id === 'mumbattan_festival') {
       this.bodyMat.map = this.textures.mumbattanFacade;
@@ -1961,10 +1956,11 @@ export class CityBuilder {
     }
     this.bodyMat.needsUpdate = true;
 
-    // Assign flanking skyline facade materials per dimension.
     for (const b of this.buildings) {
       let matIdx = b.styleIndex;
-      if (id === 'brooklyn_sunset') matIdx = b.styleIndex % 4 === 1 ? 1 : 0;
+      if (theme?.forceFacadeStyle === 'neon') matIdx = 4;
+      else if (theme?.forceFacadeStyle === 'watercolor') matIdx = 2;
+      else if (id === 'brooklyn_sunset') matIdx = b.styleIndex % 4 === 1 ? 1 : 0;
       else if (id === 'midtown_skybridges') matIdx = b.styleIndex % 3 === 0 ? 0 : 1;
       else if (id === 'earth65_watercolor') matIdx = 2;
       else if (id === 'mumbattan_festival') matIdx = b.styleIndex % 3 === 0 ? 0 : 3;
@@ -1973,9 +1969,34 @@ export class CityBuilder {
       b.body.material = this.facadeMats[matIdx];
       if (b.billboard) {
         b.billboard.visible =
-          id === 'times_square_storm' || id === 'nueva_york_2099' || (id === 'midtown_skybridges' && b.styleIndex % 2 === 0);
+          Boolean(theme?.billboardSet) ||
+          id === 'times_square_storm' ||
+          id === 'nueva_york_2099' ||
+          (id === 'midtown_skybridges' && b.styleIndex % 2 === 0);
       }
     }
+  }
+
+  /** Switches skyline/deck/sky-dome art direction for the active DimensionId. */
+  setDimension(id: DimensionId, visuals?: DimensionVisualProfile): void {
+    const v = visuals ?? DIMENSION_VISUALS[id];
+    this.currentDimension = id;
+    this.currentWeather = v.weather;
+
+    this.targetSunColor.set(v.sunDiskColor);
+    this.targetSunDir.set(v.sunDirection[0], v.sunDirection[1], v.sunDirection[2]).normalize();
+    this.inkMat.color.set(v.inkColor);
+    this.cityGroundMat.color.set(v.hemiGroundColor).multiplyScalar(0.62);
+    const vatColors = getTunnelVatColors(id);
+    this.tunnelLiquidMat.color.set(vatColors.liquid);
+    this.tunnelLiquidMat.emissive.set(vatColors.emissive);
+    this.tunnelAccentMat.color.set(vatColors.accent);
+    const mutagenColors = getMutagenPoolColors(id);
+    this.mutagenPoolMat.color.set(mutagenColors.color);
+    this.mutagenPoolMat.emissive.set(mutagenColors.emissive);
+    this.mutagenGrateMat.color.set(mutagenColors.grate);
+
+    this.applyDimensionAndThemeColors(v);
 
     // Show flying traffic streaks in 2099.
     for (const car of this.cars) {
@@ -2875,35 +2896,44 @@ export class CityBuilder {
     let exitPortal: ExitPortalRefs | null = null;
 
     if (seg.mode === 'wall_crawl' || seg.isWallCrawl) {
-      // Towering glass-and-steel skyscraper climbing surface + flanking canyon curtain walls!
-      const wallH = Math.max(40, seg.length * 0.9);
+      // Exterior glass-and-steel skyscraper facade: flanking walls drop BELOW the climbing face
+      // so Spider-Man unmistakably clings onto an open skyscraper wall instead of floating inside a trough!
+      const wallH = Math.max(36, seg.length * 0.85);
       const sideWallGeo = new THREE.BoxGeometry(1.4, wallH, seg.length);
       const centerZ = wZ(seg.startZ + seg.length * 0.5);
       for (const side of [-1, 1] as const) {
         const wall = new THREE.Mesh(sideWallGeo, this.wallCrawlDeckMat);
-        wall.position.set(side * (roadW * 0.5 + 1.25), seg.deckY + wallH * 0.42, centerZ);
+        wall.position.set(side * (roadW * 0.5 + 1.05), seg.deckY - wallH * 0.52, centerZ);
         const wallInk = new THREE.Mesh(sideWallGeo, this.inkMat);
         wallInk.position.copy(wall.position);
-        wallInk.scale.set(1.06, 1.01, 1.01);
+        wallInk.scale.set(1.04, 1.01, 1.01);
         group.add(wall, wallInk);
 
-        // Dark riveted steel vertical corner curtain-wall pilasters framing the climbing wall.
-        const pilasterGeo = new THREE.BoxGeometry(0.62, 1.15, seg.length);
+        // Crisp recessed dark steel exterior window-wall trim rail along each edge.
+        const pilasterGeo = new THREE.BoxGeometry(0.48, 0.55, seg.length);
         const pilaster = new THREE.Mesh(pilasterGeo, this.darkSteelMat);
-        pilaster.position.set(side * (roadW * 0.5 + 0.3), seg.deckY + 0.24, centerZ);
+        pilaster.position.set(side * (roadW * 0.5 + 0.24), seg.deckY + 0.08, centerZ);
         const pInk = new THREE.Mesh(pilasterGeo, this.inkMat);
         pInk.position.copy(pilaster.position);
-        pInk.scale.set(1.06, 1.06, 1.005);
+        pInk.scale.set(1.06, 1.08, 1.005);
         group.add(pilaster, pInk);
       }
 
-      // Vertical skyscraper glass-window & steel-mullion climbing deck surface.
+      // Vertical skyscraper glass-window & steel-mullion climbing wall surface.
       const slabH = 0.6;
       const facadeGeo = new THREE.BoxGeometry(roadW, slabH, seg.length);
       const facadeDeck = new THREE.Mesh(facadeGeo, this.wallCrawlDeckMat);
       facadeDeck.position.set(0, seg.deckY - slabH * 0.5, centerZ);
       facadeDeck.receiveShadow = true;
       group.add(facadeDeck);
+
+      // Horizontal skyscraper floor-ledge beams across the climbing facade every 8m for crisp vertical parallax.
+      const ledgeGeo = new THREE.BoxGeometry(roadW + 0.4, 0.14, 0.42);
+      for (let zOff = 6; zOff < seg.length - 4; zOff += 8) {
+        const ledge = new THREE.Mesh(ledgeGeo, this.darkSteelMat);
+        ledge.position.set(0, seg.deckY - 0.04, wZ(seg.startZ + zOff));
+        group.add(ledge);
+      }
 
       const colH = Math.max(12, seg.deckY - CANYON_Y);
       const colGeo = new THREE.BoxGeometry(roadW + 1.4, colH, seg.length);
