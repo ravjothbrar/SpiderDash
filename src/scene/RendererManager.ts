@@ -753,8 +753,8 @@ export class RendererManager {
     const pz = input.playerPos.z;
     const t = input.elapsedSec ?? 0;
 
-    // Adaptive base FOV: 54° desktop landscape -> 69-71° mobile portrait.
-    let targetFov = THREE.MathUtils.lerp(54, 70, portrait) + speedRatio * 5.0;
+    // Adaptive base FOV: 56° desktop landscape -> 68° mobile portrait with gentler speed warp.
+    let targetFov = THREE.MathUtils.lerp(56, 68, portrait) + speedRatio * 3.5;
     let targetRoll = 0;
     let smoothPosRate = 8.5;
     let smoothLookRate = 11.0;
@@ -887,21 +887,21 @@ export class RendererManager {
       }
       case 'rooftop':
       default: {
-        // Landscape: wide crisp chase behind hero showing 3 lanes, gap, skyline, and boss.
-        // Portrait: pulled back & higher so side parapets & gaps stay unobstructed on 390x844!
-        const backDist = THREE.MathUtils.lerp(7.5, 9.8, portrait);
-        const heightOff = THREE.MathUtils.lerp(3.65, 4.95, portrait);
+        // Subway Surfers-style elevated forward-looking POV: higher vantage + far lookAt
+        // keeps the incoming track stretching high up the screen for easy anticipation at speed.
+        const backDist = THREE.MathUtils.lerp(8.4, 10.2, portrait);
+        const heightOff = THREE.MathUtils.lerp(5.1, 6.2, portrait);
         this.desiredCamPos.set(
-          px * 0.72,
-          py + heightOff + airH * 0.32,
+          px * 0.68,
+          py + heightOff + airH * 0.28,
           pz - fSign * backDist,
         );
         this.desiredLookAt.set(
-          px * 0.52,
-          py + 1.55 + airH * 0.18,
-          pz + fSign * THREE.MathUtils.lerp(13.5, 11.5, portrait),
+          px * 0.45,
+          py + THREE.MathUtils.lerp(0.9, 0.85, portrait) + airH * 0.14,
+          pz + fSign * THREE.MathUtils.lerp(18.0, 16.5, portrait),
         );
-        targetRoll = -laneNorm * 0.038;
+        targetRoll = -laneNorm * 0.032;
         smoothPosRate = 9.5;
         smoothLookRate = 12.0;
         break;
