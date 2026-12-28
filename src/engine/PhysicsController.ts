@@ -790,7 +790,7 @@ export class PhysicsController {
       if (nearbyEnemy && !lowBarrierAhead && !isRampLaunch) {
         s.isAttacking = true;
         s.attackTimer = 0.48;
-        s.vy = 7.4;
+        s.vy = 6.2;
         s.isFlipping = false;
         s.flipTimer = 0;
         events.push({
@@ -1565,6 +1565,8 @@ export class PhysicsController {
       s.activeClip = 'ko';
     } else if (s.stumbleDipTimer > 0) {
       s.activeClip = 'stumble';
+    } else if (s.isSliding) {
+      s.activeClip = 'slide';
     } else if (s.isAttacking) {
       s.activeClip = 'attack';
     } else if (s.runMode === 'web_swing') {
@@ -1583,8 +1585,6 @@ export class PhysicsController {
       } else {
         s.activeClip = 'jump';
       }
-    } else if (s.isSliding) {
-      s.activeClip = 'slide';
     } else if (s.isSwitchingLane) {
       s.activeClip = laneToX(s.targetLane) > s.prevLaneX ? 'dodge_right' : 'dodge_left';
     } else {

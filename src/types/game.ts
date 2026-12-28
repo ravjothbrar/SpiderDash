@@ -214,6 +214,14 @@ export interface BossSnapshot {
   currentBar?: number;
   telegraphType?: string;
   telegraphLane?: BossTelegraphLane;
+  /** All lanes targeted by the active/pending telegraph. */
+  telegraphLanes?: LaneIndex[];
+  /** Union of telegraphed lanes and lanes containing live un-reflected hostile projectiles. */
+  activeDangerLanes?: LaneIndex[];
+  /** Concise readable action cue for the HUD (e.g. 'MOVE TO SAFE LANE!', 'SLIDE UNDER!'). */
+  telegraphActionHint?: string;
+  /** True while an overhead slide-under beam is telegraphing or approaching. */
+  incomingOverhead?: boolean;
   /** 0..1 warning buildup before impact or counter window. */
   telegraphProgress: number;
   attackCooldown: number;

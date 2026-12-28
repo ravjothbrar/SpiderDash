@@ -264,6 +264,34 @@ export function HudOverlay({ hud, showPopups, onPause, onAction, onSwingHold }: 
           </div>
         )}
 
+        {boss && !boss.isDefeated && !showBossIntro && !showFlurry && !boss.counterWindowOpen && (
+          boss.incomingOverhead ? (
+            <div className="sd-boss-cue is-overhead" role="status">
+              ▼ SLIDE UNDER! ▼
+            </div>
+          ) : boss.activeDangerLanes && boss.activeDangerLanes.length > 0 && boss.activeDangerLanes.length < 3 ? (
+            <div className="sd-boss-cue" role="status">
+              <div className="sd-boss-lanes">
+                {([-1, 0, 1] as const).map((laneIdx) => {
+                  const isDanger = boss.activeDangerLanes?.includes(laneIdx) ?? false;
+                  const label = laneIdx === -1 ? 'L' : laneIdx === 0 ? 'MID' : 'R';
+                  return (
+                    <span
+                      key={laneIdx}
+                      className={`sd-boss-lane-pill ${isDanger ? 'is-danger' : 'is-safe'}`}
+                    >
+                      {isDanger ? `! ${label} !` : `SAFE`}
+                    </span>
+                  );
+                })}
+              </div>
+              <span className="sd-boss-cue-hint">
+                {boss.telegraphActionHint ?? 'MOVE TO SAFE LANE!'}
+              </span>
+            </div>
+          ) : null
+        )}
+
         {showBossIntro && boss && (
           <div className="sd-boss-intro-banner" style={{ borderColor: '#111' }}>
             <div className="sd-boss-intro-kicker">BOSS ENCOUNTER</div>

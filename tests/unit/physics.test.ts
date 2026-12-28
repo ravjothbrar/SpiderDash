@@ -860,4 +860,42 @@ describe('PhysicsController', () => {
     expect(phys.getState().isAttacking).toBe(false);
     expect(phys.getState().activeClip).toBe('wall_crawl');
   });
+
+  it('keeps activeClip as slide (under-kick) when swiping down before an enemy, and attack (vy <= 6.5) when swiping up', () => {
+    const seg = makeSegment({ id: 28, startZ: 0, length: 120, endZ: 120, mode: 'rooftop' });
+
+    // Case 1: Swipe down just before a kickable enemy -> under-kick 'slide', NOT 'attack' punch!
+    const slidePhys = new PhysicsController();
+    const slideEnemy = makeObstacle({
+      id: 280,
+      kind: 'block_full',
+      lane: 0,
+      z: 4.5,
+      height: 1.9,
+      width: 1.4,
+      depth: 1.0,
+      isSlideKickable: true,
+    });
+    slidePhys.step(stepInput({ slide: true, segments: [seg], obstacles: [slideEnemy], targetSpeed: 16 }));
+    expect(slidePhys.getState().isSliding).toBe(true);
+    expect(slidePhys.getState().isAttacking).toBe(true);
+    expect(slidePhys.getState().activeClip).toBe('slide');
+
+    // Case 2: Swipe up just before a kickable enemy -> chest-level rising 'attack' punch (vy <= 6.5).
+    const punchPhys = new PhysicsController();
+    const punchEnemy = makeObstacle({
+      id: 281,
+      kind: 'block_full',
+      lane: 0,
+      z: 4.5,
+      height: 1.9,
+      width: 1.4,
+      depth: 1.0,
+      isSlideKickable: true,
+    });
+    punchPhys.step(stepInput({ jump: true, segments: [seg], obstacles: [punchEnemy], targetSpeed: 16 }));
+    expect(punchPhys.getState().isAttacking).toBe(true);
+    expect(punchPhys.getState().activeClip).toBe('attack');
+    expect(punchPhys.getState().vy).toBeLessThanOrEqual(6.5);
+  });
 });

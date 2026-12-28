@@ -580,13 +580,25 @@ describe('GameLoop', () => {
     const measureRooftopDensity = (loop: GameLoop, fromZ: number, toZ: number): number => {
       const dbg = loop.getDebugHooks();
       const segsById = new Map<number, { startZ: number; endZ: number }>();
+      const bossArenaSegIds = new Set<number>();
       const seenHazards = new Map<string, number>();
       for (let z = fromZ; z <= toZ; z += 40) {
         dbg.setDistance(z);
         loop.step(0.05);
+        if (loop.getHudSnapshot().issueNumber === 0 && loop.getHudSnapshot().boss) {
+          for (const seg of dbg.getWorld().segments) {
+            if (seg.endZ > z) {
+              bossArenaSegIds.add(seg.id);
+              segsById.delete(seg.id);
+            }
+          }
+          dbg.damageBoss(9999);
+          continue;
+        }
         const world = dbg.getWorld();
         for (const seg of world.segments) {
           if (
+            !bossArenaSegIds.has(seg.id) &&
             seg.mode === 'rooftop' &&
             seg.environmentStyle !== 'narrow_catwalk' &&
             seg.index > 0 &&
@@ -732,6 +744,51 @@ describe('GameLoop', () => {
     expect(ac.requiresJump).toBe(false);
     expect(tb.height).toBeGreaterThanOrEqual(2.5);
     expect(tb.isSlideKickable).toBe(false);
+    loop.destroy();
+  });
+
+  it('never spawns bot or enemy obstacles on wall_crawl segments', () => {
+    const loop = new GameLoop({
+      save: unlockAllSandbox(createDefaultSave(), true),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 77,
+    });
+    loop.startUnlimited('brooklyn_sunset', 77);
+    const dbg = loop.getDebugHooks();
+    dbg.setInvulnerable(true);
+
+    const enemyKinds = new Set<ObstacleKind>([
+      'block_full',
+      'drone_hover',
+      'turret_blue',
+      'turret_red',
+    ]);
+    let sawWallCrawl = false;
+    let sawWallHazard = false;
+
+    for (let z = 0; z <= 1000; z += 40) {
+      dbg.setDistance(z);
+      loop.step(0.05);
+      if (loop.getHudSnapshot().boss) {
+        dbg.damageBoss(9999);
+        continue;
+      }
+      const world = dbg.getWorld();
+      const wallSegIds = new Set(
+        world.segments.filter((s) => s.mode === 'wall_crawl').map((s) => s.id),
+      );
+      if (wallSegIds.size > 0) sawWallCrawl = true;
+      for (const obs of world.obstacles) {
+        if (obs.segmentId !== undefined && wallSegIds.has(obs.segmentId)) {
+          sawWallHazard = true;
+          expect(enemyKinds.has(obs.kind)).toBe(false);
+        }
+      }
+    }
+
+    expect(sawWallCrawl).toBe(true);
+    expect(sawWallHazard).toBe(true);
     loop.destroy();
   });
 });

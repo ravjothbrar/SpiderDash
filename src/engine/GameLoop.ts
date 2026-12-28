@@ -1470,13 +1470,13 @@ export class GameLoop {
             760,
           );
         } else if (evt.reason === 'aerial_kick') {
-          this.setComboTag('AERIAL KO!');
+          this.setComboTag('PUNCH KO!');
           this.pushPopup(
-            'POW! AERIAL KO!',
+            pickRandom(this.rng, ['POW! PUNCH!', 'WHAM! UPPERCUT!', 'BAM! PUNCH KO!']),
             `+${pts}`,
             0.5,
             0.34,
-            '#48f0ff',
+            '#ffe033',
             'onomatopoeia',
             780,
           );
@@ -1683,16 +1683,47 @@ export class GameLoop {
     }
   }
 
+  private isBossFightActive(): boolean {
+    return Boolean(this.cachedBossSnapshot && !this.cachedBossSnapshot.isDefeated);
+  }
+
+  private clearTrackAheadForBoss(playerDist: number): void {
+    this.obstacles = this.obstacles.filter((o) => o.isProjectile || o.z <= playerDist + 5);
+    let currentElev = this.currentElevation;
+    for (const seg of this.segments) {
+      if (seg.endZ <= playerDist + 4) {
+        currentElev = seg.deckY;
+        continue;
+      }
+      if (seg.startZ > playerDist + 4) {
+        seg.mode = 'rooftop';
+        seg.environmentStyle = 'rooftop';
+        seg.hasGap = false;
+        seg.gapStartOffset = undefined;
+        seg.gapLength = undefined;
+        seg.openLanes = undefined;
+        seg.hasBlastDoor = false;
+        seg.hasTunnelExitPortal = false;
+        seg.hasOrangeTankRamp = false;
+        seg.elevation = currentElev;
+        seg.deckY = currentElev;
+      }
+    }
+    this.currentElevation = currentElev;
+  }
+
   private spawnBoss(bossId: CharacterId): void {
     this.bossSpawnedForRun = true;
     const def = getCharacterDef(bossId);
     const profile = def.bossProfile;
     this.bossIntroTimerSec = BOSS_INTRO_DURATION_SEC;
+    const playerDist = this.physics.getState().distance;
+    this.clearTrackAheadForBoss(playerDist);
 
     if (this.bossBridge) {
       this.bossBridge.spawnBoss(bossId, {
         issueNumber: this.issueNumber,
-        playerDistance: this.physics.getState().distance,
+        playerDistance: playerDist,
         dimension: this.dimension,
       });
       this.cachedBossSnapshot = this.bossBridge.getSnapshot();
@@ -1711,13 +1742,13 @@ export class GameLoop {
         telegraphType: profile?.projectileLabel ?? 'ATTACK',
         telegraphLane: 0,
         telegraphProgress: 0,
-        attackCooldown: 1.5,
+        attackCooldown: 1.6,
         counterWindowOpen: false,
         flurryTimeLeft: BOSS_FLURRY_DURATION_SEC,
         flurryDuration: BOSS_FLURRY_DURATION_SEC,
         flurryTaps: 0,
         flurryTargetTaps: profile?.flurryTarget ?? 10,
-        distanceFromPlayer: 18,
+        distanceFromPlayer: 22,
         isDefeated: false,
         accentColor: def.accentColor,
         tagline: profile?.tagline,
@@ -1763,7 +1794,22 @@ export class GameLoop {
           this.postTagInvulnSec = Math.max(this.postTagInvulnSec, 1.4);
           this.pushPopup('SHIELD BREAK!', undefined, 0.5, 0.36, '#38d9ff', 'warning', 760);
         } else if (!this.isPlayerInvulnerable()) {
-          this.handleActiveSpiderKo(bossHit.reason ?? 'boss_attack');
+          if (this.milesBufferAvailable) {
+            this.milesBufferAvailable = false;
+            this.postTagInvulnSec = Math.max(this.postTagInvulnSec, 1.8);
+            this.pushPopup('VENOM BUFFER!', 'BOSS HIT SAVED', 0.5, 0.36, '#ff4866', 'bonus', 900);
+          } else {
+            const member = this.squad[this.activeSquadIndex];
+            if (member && member.hp > 1) {
+              member.hp = 1;
+              this.postTagInvulnSec = Math.max(this.postTagInvulnSec, 1.8);
+              this.setOverrideClip('stumble', 0.45);
+              this.combo = Math.floor(this.combo * 0.5);
+              this.pushPopup('WATCH OUT!', 'BOSS HIT — RECOVER!', 0.5, 0.36, '#ff4866', 'warning', 920);
+            } else {
+              this.handleActiveSpiderKo(bossHit.reason ?? 'boss_attack');
+            }
+          }
         }
       }
       this.cachedBossSnapshot = snap;
@@ -1924,6 +1970,10 @@ export class GameLoop {
     const bossId = this.cachedBossSnapshot?.characterId;
     if (!bossId) return;
     this.bossDefeatedId = bossId;
+    const activeMember = this.squad[this.activeSquadIndex];
+    if (activeMember) {
+      activeMember.hp = activeMember.maxHp;
+    }
     const bonusPts = Math.round(3500 * this.getTotalMultiplier());
     this.score += bonusPts;
     this.vialsRun += 50;
@@ -2570,8 +2620,9 @@ export class GameLoop {
         continue;
       }
 
+      const bossArena = this.isBossFightActive();
       const spec = this.resolveSetPieceAt(startZ);
-      const mode = spec.mode;
+      const mode: RunMode = bossArena ? 'rooftop' : spec.mode;
       const dim = spec.dimension;
 
       const length =
@@ -2590,7 +2641,10 @@ export class GameLoop {
       let hasGlassRunway = false;
       let openLanes: LaneIndex[] | undefined;
 
-      if (mode === 'rooftop') {
+      if (bossArena) {
+        this.inRooftopStretch = true;
+        environmentStyle = 'rooftop';
+      } else if (mode === 'rooftop') {
         if (!this.inRooftopStretch) {
           this.inRooftopStretch = true;
           this.rooftopStretchCount += 1;
@@ -2656,7 +2710,7 @@ export class GameLoop {
       const isIndoorTunnel = environmentStyle === 'indoor_tunnel';
       const isNarrowCatwalk = environmentStyle === 'narrow_catwalk';
       const isElevatedOverpass = environmentStyle === 'elevated_overpass';
-      const isPortalTransition = Boolean(prevSeg && prevSeg.dimension !== dim);
+      const isPortalTransition = !bossArena && Boolean(prevSeg && prevSeg.dimension !== dim);
       const isStandardRooftop =
         mode === 'rooftop' && !isIndoorTunnel && !isNarrowCatwalk && !isElevatedOverpass;
 
@@ -2665,7 +2719,7 @@ export class GameLoop {
       let segLength = length;
       let makeShortRamp = false;
 
-      if (isStandardRooftop && this.nextSegmentIndex > 1) {
+      if (!bossArena && isStandardRooftop && this.nextSegmentIndex > 1) {
         if (startElev > 0.1 && this.rng() < 0.45) {
           makeShortRamp = true;
           segLength = 24;
@@ -2681,6 +2735,7 @@ export class GameLoop {
       }
 
       const hasGap =
+        !bossArena &&
         isStandardRooftop &&
         !makeShortRamp &&
         this.nextSegmentIndex > 1 &&
@@ -2733,6 +2788,29 @@ export class GameLoop {
   }
 
   private populateSegment(seg: TrackSegment): void {
+    if (this.isBossFightActive()) {
+      const vialLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      for (let z = seg.startZ + 8; z < seg.endZ - 8; z += 4.2) {
+        this.pickups.push(
+          this.createPickup('vial', vialLane, z, this.segmentYAt(seg, z) + 1.1, seg.id, 1),
+        );
+      }
+      if (!this.hasPowerUp('shield') && this.rng() < 0.45) {
+        const shieldLane = pickRandom(this.rng, [-1, 0, 1] as const);
+        const midZ = seg.startZ + seg.length * 0.5;
+        const shieldPickup = this.createPickup(
+          'shield',
+          shieldLane,
+          midZ,
+          this.segmentYAt(seg, midZ) + 1.25,
+          seg.id,
+          1,
+        );
+        shieldPickup.powerUpType = 'shield';
+        this.pickups.push(shieldPickup);
+      }
+      return;
+    }
     if (seg.mode === 'rooftop') {
       this.populateRooftopSegment(seg);
     } else if (seg.mode === 'web_swing') {
@@ -3136,7 +3214,7 @@ export class GameLoop {
         if (lane === freeLane) {
           this.pickups.push(this.createPickup('vial', lane, z, 1.0, seg.id, 1));
         } else if (this.rng() < 0.82) {
-          const kind: ObstacleKind = this.rng() < 0.65 ? 'ac_unit' : 'block_full';
+          const kind: ObstacleKind = this.rng() < 0.68 ? 'ac_unit' : 'vent_steam';
           this.obstacles.push(this.createObstacle(kind, lane, z, 0, seg.id));
         }
       }

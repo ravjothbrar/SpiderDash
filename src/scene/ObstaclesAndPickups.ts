@@ -19,6 +19,9 @@ interface PooledEntry<K extends string> {
   flame?: THREE.Object3D;
   plume?: THREE.Object3D;
   halo?: THREE.Object3D;
+  groundMarker?: THREE.Group;
+  groundBeam?: THREE.Mesh;
+  counterHalo?: THREE.Group;
 }
 
 /** Elastic ease-out curve with ~1.07 overshoot peak around t=0.61. */
@@ -135,6 +138,66 @@ function makeBoost2xTexture(): THREE.CanvasTexture {
     ctx.lineWidth = 8;
     ctx.strokeText('2X', 64, 68);
     ctx.fillText('2X', 64, 68);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeBossDangerStripTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = 'rgba(255, 28, 58, 0.36)';
+    ctx.fillRect(0, 0, 128, 256);
+    // Bold bright lane border stripes.
+    ctx.fillStyle = '#ffdf38';
+    ctx.fillRect(0, 0, 10, 256);
+    ctx.fillRect(118, 0, 10, 256);
+    // High-contrast warning chevrons pointing toward the player (+Y in UV scrolls down).
+    ctx.strokeStyle = '#ffec4a';
+    ctx.lineWidth = 14;
+    ctx.lineCap = 'square';
+    for (let y = -32; y < 320; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(18, y);
+      ctx.lineTo(64, y + 32);
+      ctx.lineTo(110, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 4;
+    for (let y = -32; y < 320; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(22, y + 6);
+      ctx.lineTo(64, y + 36);
+      ctx.lineTo(106, y + 6);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 3.2);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeBossSafeStripTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = 'rgba(32, 238, 122, 0.2)';
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillStyle = '#38ff98';
+    ctx.fillRect(0, 0, 8, 128);
+    ctx.fillRect(120, 0, 8, 128);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -274,27 +337,59 @@ export class ObstaclesAndPickups {
     opacity: 0.78,
   });
   private readonly pumpkinMat = new THREE.MeshStandardMaterial({
-    color: '#ff7a14',
-    emissive: '#ff4200',
-    emissiveIntensity: 0.35,
-    roughness: 0.35,
+    color: '#ff6a00',
+    emissive: '#ff3800',
+    emissiveIntensity: 1.15,
+    roughness: 0.25,
+    toneMapped: false,
+  });
+  private readonly bossPumpkinGreenMat = new THREE.MeshBasicMaterial({
+    color: '#59ff38',
+    toneMapped: false,
+  });
+  private readonly bossWhiteCoreMat = new THREE.MeshBasicMaterial({
+    color: '#ffffff',
+    toneMapped: false,
+  });
+  private readonly bossLaserMat = new THREE.MeshBasicMaterial({
+    color: '#ff1f40',
+    toneMapped: false,
+  });
+  private readonly bossCounterCyanMat = new THREE.MeshBasicMaterial({
+    color: '#48f5ff',
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  private readonly bossCounterGoldMat = new THREE.MeshBasicMaterial({
+    color: '#ffe133',
+    side: THREE.DoubleSide,
+    toneMapped: false,
   });
   private readonly voidMat = new THREE.MeshBasicMaterial({ color: '#0c0814' });
   private readonly portalHaloMat = new THREE.MeshBasicMaterial({
-    color: '#b46eff',
+    color: '#d278ff',
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
 
-  // Boss telegraph lane ground warning strips.
+  // Boss telegraph lane ground warning strips + safe lane contrast strips + overhead beam warning.
   private readonly telegraphGroup = new THREE.Group();
   private readonly telegraphStrips: THREE.Mesh[] = [];
-  private readonly telegraphMat = new THREE.MeshBasicMaterial({
-    color: '#ff2b4a',
+  private readonly safeStrips: THREE.Mesh[] = [];
+  private readonly dangerStripTex = makeBossDangerStripTexture();
+  private readonly safeStripTex = makeBossSafeStripTexture();
+  private readonly telegraphMat: THREE.MeshBasicMaterial;
+  private readonly safeStripMat: THREE.MeshBasicMaterial;
+  private readonly overheadBarGroup = new THREE.Group();
+  private readonly overheadBarMat = new THREE.MeshBasicMaterial({
+    color: '#ff2442',
     transparent: true,
-    opacity: 0.55,
+    opacity: 0.78,
     side: THREE.DoubleSide,
     depthWrite: false,
+    toneMapped: false,
   });
+  private readonly groundMarkerMats: THREE.MeshBasicMaterial[] = [];
 
   constructor() {
     this.group.name = 'SpiderDashEntitiesRoot';
@@ -316,17 +411,106 @@ export class ObstaclesAndPickups {
       polygonOffsetFactor: -1,
     });
     this.boostMat = new THREE.MeshBasicMaterial({ map: this.boostTex, side: THREE.DoubleSide });
+    this.telegraphMat = new THREE.MeshBasicMaterial({
+      map: this.dangerStripTex,
+      color: '#ff2b4a',
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.safeStripMat = new THREE.MeshBasicMaterial({
+      map: this.safeStripTex,
+      color: '#34ff92',
+      transparent: true,
+      opacity: 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
 
-    // Pre-build 3 lane telegraph markers + 1 overhead marker.
-    const stripGeo = new THREE.PlaneGeometry(2.15, 22);
+    // Pre-build 3 scrolling red/gold danger strips + 3 emerald safe-lane strips covering 0..28m ahead.
+    const stripGeo = new THREE.PlaneGeometry(2.35, 28);
+    const safeGeo = new THREE.PlaneGeometry(2.2, 28);
     for (let i = 0; i < 3; i++) {
       const m = new THREE.Mesh(stripGeo, this.telegraphMat);
       m.rotation.x = -Math.PI * 0.5;
+      m.renderOrder = 2;
       m.visible = false;
       this.telegraphGroup.add(m);
       this.telegraphStrips.push(m);
+
+      const s = new THREE.Mesh(safeGeo, this.safeStripMat);
+      s.rotation.x = -Math.PI * 0.5;
+      s.renderOrder = 1;
+      s.visible = false;
+      this.telegraphGroup.add(s);
+      this.safeStrips.push(s);
     }
+
+    // Elevated crimson laser warning bar spanning all 3 lanes for Spider-Man 2099's overhead beam.
+    const beamMesh = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.24, 0.22), this.overheadBarMat);
+    const coreLine = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.08, 0.26), this.bossWhiteCoreMat);
+    this.overheadBarGroup.add(beamMesh, coreLine);
+    this.overheadBarGroup.visible = false;
+    this.telegraphGroup.add(this.overheadBarGroup);
+
     this.group.add(this.telegraphGroup);
+  }
+
+  private attachBossGroundMarker(
+    parent: THREE.Group,
+    colorHex: string,
+  ): { groundMarker: THREE.Group; groundBeam: THREE.Mesh } {
+    const marker = new THREE.Group();
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    this.groundMarkerMats.push(outerMat, beamMat);
+
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.92, 24), outerMat);
+    outerRing.rotation.x = -Math.PI * 0.5;
+    outerRing.renderOrder = 3;
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.36, 18), this.bossWhiteCoreMat);
+    innerRing.rotation.x = -Math.PI * 0.5;
+    innerRing.position.y = 0.01;
+    innerRing.renderOrder = 4;
+    marker.add(outerRing, innerRing);
+
+    const groundBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, 1, 10), beamMat);
+    groundBeam.position.y = 0.5;
+    marker.add(groundBeam);
+
+    parent.add(marker);
+    return { groundMarker: marker, groundBeam };
+  }
+
+  private attachCounterHalo(parent: THREE.Group, yOffset: number): THREE.Group {
+    const halo = new THREE.Group();
+    halo.position.y = yOffset;
+    const outer = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.11, 8, 26), this.bossCounterCyanMat);
+    const inner = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.075, 8, 22), this.bossCounterGoldMat);
+    inner.rotation.y = Math.PI * 0.5;
+    const cross = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.055, 6, 20), this.bossWhiteCoreMat);
+    cross.rotation.x = Math.PI * 0.35;
+    halo.add(outer, inner, cross);
+    halo.visible = false;
+    parent.add(halo);
+    return halo;
   }
 
   private addOutlined(
@@ -358,6 +542,9 @@ export class ObstaclesAndPickups {
     let chevron: THREE.Object3D | undefined;
     let flame: THREE.Object3D | undefined;
     let plume: THREE.Object3D | undefined;
+    let groundMarker: THREE.Group | undefined;
+    let groundBeam: THREE.Mesh | undefined;
+    let counterHalo: THREE.Group | undefined;
 
     switch (kind) {
       case 'barrier_low': {
@@ -669,6 +856,11 @@ export class ObstaclesAndPickups {
         fan.position.set(0, 1.48, 0.58);
         g.add(grille, fan);
         rotor = fan;
+        const acMarker = this.attachBossGroundMarker(g, '#ffae00');
+        groundMarker = acMarker.groundMarker;
+        groundBeam = acMarker.groundBeam;
+        groundMarker.visible = false;
+        counterHalo = this.attachCounterHalo(g, 1.25);
         break;
       }
       case 'billboard': {
@@ -712,21 +904,48 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'pumpkin_bomb': {
-        const sphereGeo = new THREE.SphereGeometry(0.46, 14, 12);
-        this.addOutlined(g, sphereGeo, this.pumpkinMat, [0, 0.72, 0]);
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.055, 6, 18), this.amberGlowMat);
-        ring.position.y = 0.72;
-        g.add(ring);
-        rotor = ring;
+        const pivot = new THREE.Group();
+        pivot.position.y = 0.72;
+        const sphereGeo = new THREE.SphereGeometry(0.68, 16, 14);
+        this.addOutlined(pivot, sphereGeo, this.pumpkinMat, [0, 0, 0], undefined, 1.09);
+        // Neon-green Jack-o'-lantern stem & glowing eyes facing player (+Z).
+        this.addOutlined(pivot, new THREE.CylinderGeometry(0.08, 0.14, 0.28, 7), this.bossPumpkinGreenMat, [0, 0.72, 0]);
+        const eyeGeo = new THREE.ConeGeometry(0.14, 0.2, 4);
+        const eyeL = new THREE.Mesh(eyeGeo, this.bossPumpkinGreenMat);
+        eyeL.position.set(-0.24, 0.16, 0.58);
+        eyeL.rotation.set(Math.PI * 0.5, 0, 0.25);
+        const eyeR = new THREE.Mesh(eyeGeo, this.bossPumpkinGreenMat);
+        eyeR.position.set(0.24, 0.16, 0.58);
+        eyeR.rotation.set(Math.PI * 0.5, 0, -0.25);
+        const grin = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.13, 0.1), this.bossPumpkinGreenMat);
+        grin.position.set(0, -0.14, 0.62);
+        // Dual counter-rotating bright amber & neon-green energy rings.
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.085, 8, 22), this.bossCounterGoldMat);
+        const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.8, 0.065, 8, 20), this.bossPumpkinGreenMat);
+        ring2.rotation.x = Math.PI * 0.5;
+        pivot.add(eyeL, eyeR, grin, ring, ring2);
+        g.add(pivot);
+        rotor = pivot;
+        const pMarker = this.attachBossGroundMarker(g, '#ff7b00');
+        groundMarker = pMarker.groundMarker;
+        groundBeam = pMarker.groundBeam;
+        counterHalo = this.attachCounterHalo(g, 0.72);
         break;
       }
       case 'spot_portal': {
-        const disc = new THREE.Mesh(new THREE.CircleGeometry(0.75, 22), this.voidMat);
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(0.95, 24), this.voidMat);
         disc.position.y = 0.92;
-        const halo = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.12, 8, 26), this.portalHaloMat);
-        halo.position.y = 0.92;
-        g.add(disc, halo);
-        rotor = halo;
+        const haloGrp = new THREE.Group();
+        haloGrp.position.y = 0.92;
+        const innerWhite = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.085, 8, 26), this.bossWhiteCoreMat);
+        const outerViolet = new THREE.Mesh(new THREE.TorusGeometry(1.08, 0.15, 8, 26), this.portalHaloMat);
+        haloGrp.add(innerWhite, outerViolet);
+        g.add(disc, haloGrp);
+        rotor = haloGrp;
+        const sMarker = this.attachBossGroundMarker(g, '#c864ff');
+        groundMarker = sMarker.groundMarker;
+        groundBeam = sMarker.groundBeam;
+        counterHalo = this.attachCounterHalo(g, 0.92);
         break;
       }
       case 'portal_hazard': {
@@ -758,37 +977,86 @@ export class ObstaclesAndPickups {
         break;
       }
       case 'tentacle_slam': {
-        const armGeo = new THREE.CylinderGeometry(0.24, 0.34, 2.2, 10);
-        this.addOutlined(g, armGeo, this.gunmetalMat, [0, 0.9, 0], [0.45, 0, 0]);
-        const clawGeo = new THREE.ConeGeometry(0.18, 0.65, 6);
-        this.addOutlined(g, clawGeo, this.amberGlowMat, [-0.26, 0.36, 0.65], [1.1, 0, -0.35]);
-        this.addOutlined(g, clawGeo, this.amberGlowMat, [0.26, 0.36, 0.65], [1.1, 0, 0.35]);
+        const armGeo = new THREE.CylinderGeometry(0.3, 0.42, 2.35, 10);
+        this.addOutlined(g, armGeo, this.gunmetalMat, [0, 0.95, 0], [0.45, 0, 0]);
+        // Bright glowing golden-amber warning collar stripes along the mechanical tentacle.
+        const bandGeo = new THREE.TorusGeometry(0.4, 0.075, 8, 16);
+        for (const by of [0.55, 1.05, 1.5]) {
+          const band = new THREE.Mesh(bandGeo, this.bossCounterGoldMat);
+          band.position.set(0, by, (0.95 - by) * 0.45);
+          band.rotation.x = Math.PI * 0.5 + 0.45;
+          g.add(band);
+        }
+        const clawGeo = new THREE.ConeGeometry(0.24, 0.78, 6);
+        this.addOutlined(g, clawGeo, this.bossCounterGoldMat, [-0.32, 0.36, 0.72], [1.1, 0, -0.35]);
+        this.addOutlined(g, clawGeo, this.bossCounterGoldMat, [0.32, 0.36, 0.72], [1.1, 0, 0.35]);
+        const tMarker = this.attachBossGroundMarker(g, '#ffae00');
+        groundMarker = tMarker.groundMarker;
+        groundBeam = tMarker.groundBeam;
+        counterHalo = this.attachCounterHalo(g, 0.95);
         break;
       }
       case 'laser_web_wall': {
         const grid = new THREE.Group();
-        const barGeo = new THREE.CylinderGeometry(0.05, 0.05, 2.2, 6);
+        const barGeo = new THREE.CylinderGeometry(0.095, 0.095, 2.3, 8);
+        const coreGeo = new THREE.CylinderGeometry(0.036, 0.036, 2.32, 6);
         for (const y of [0.45, 0.95, 1.45, 1.95]) {
-          const b = new THREE.Mesh(barGeo, this.laserRedMat);
+          const b = new THREE.Mesh(barGeo, this.bossLaserMat);
           b.rotation.z = Math.PI * 0.5;
           b.position.y = y;
-          grid.add(b);
+          const core = new THREE.Mesh(coreGeo, this.bossWhiteCoreMat);
+          core.rotation.z = Math.PI * 0.5;
+          core.position.y = y;
+          grid.add(b, core);
         }
-        const diag1 = new THREE.Mesh(barGeo, this.laserRedMat);
+        const diag1 = new THREE.Mesh(barGeo, this.bossLaserMat);
         diag1.position.y = 1.2;
         diag1.rotation.z = 0.72;
-        const diag2 = new THREE.Mesh(barGeo, this.laserRedMat);
+        const diag2 = new THREE.Mesh(barGeo, this.bossLaserMat);
         diag2.position.y = 1.2;
         diag2.rotation.z = -0.72;
-        grid.add(diag1, diag2);
+        const diag1Core = new THREE.Mesh(coreGeo, this.bossWhiteCoreMat);
+        diag1Core.position.y = 1.2;
+        diag1Core.rotation.z = 0.72;
+        const diag2Core = new THREE.Mesh(coreGeo, this.bossWhiteCoreMat);
+        diag2Core.position.y = 1.2;
+        diag2Core.rotation.z = -0.72;
+        // Glowing corner emitter nodes.
+        const emitterGeo = new THREE.SphereGeometry(0.16, 10, 8);
+        for (const ex of [-1.1, 1.1]) {
+          for (const ey of [0.45, 1.95]) {
+            const em = new THREE.Mesh(emitterGeo, this.bossWhiteCoreMat);
+            em.position.set(ex, ey, 0);
+            grid.add(em);
+          }
+        }
+        grid.add(diag1, diag2, diag1Core, diag2Core);
         g.add(grid);
+        const lMarker = this.attachBossGroundMarker(g, '#ff2b4a');
+        groundMarker = lMarker.groundMarker;
+        groundBeam = lMarker.groundBeam;
+        counterHalo = this.attachCounterHalo(g, 1.2);
         break;
       }
     }
 
     g.visible = false;
     this.group.add(g);
-    return { kind, group: g, active: false, entityId: -1, sparkLines, rotor, reticle, chevron, flame, plume };
+    return {
+      kind,
+      group: g,
+      active: false,
+      entityId: -1,
+      sparkLines,
+      rotor,
+      reticle,
+      chevron,
+      flame,
+      plume,
+      groundMarker,
+      groundBeam,
+      counterHalo,
+    };
   }
 
   private createPickupMesh(kind: PickupKind): PooledEntry<PickupKind> {
@@ -1039,6 +1307,7 @@ export class ObstaclesAndPickups {
     zSign: -1 | 1 = -1,
     originZ = 0,
     boost2xActive = false,
+    deckY = 0,
   ): void {
     // Shift vial liquid & halo dynamically to electric neon blue while 2X boost is active.
     if (this.lastBoost2xActive !== boost2xActive) {
@@ -1085,8 +1354,40 @@ export class ObstaclesAndPickups {
           popY = Math.max(0.15, backOutOvershoot(t));
         }
       }
-      entry.group.scale.set(obs.lane === 'all' ? Math.max(1, obs.widthLanes * 1.15) : 1, popY, 1);
+      const isCounterProj = Boolean(obs.isProjectile && obs.requiresAttack);
+      const projScale = isCounterProj ? 1.28 : obs.isProjectile && obs.kind === 'ac_unit' ? 1.18 : 1;
+      entry.group.scale.set(
+        obs.lane === 'all' ? Math.max(1, obs.widthLanes * 1.15) : projScale,
+        popY * projScale,
+        projScale,
+      );
       entry.group.visible = true;
+
+      if (entry.groundMarker) {
+        const showMarker = Boolean(obs.isProjectile || obs.kind !== 'ac_unit');
+        entry.groundMarker.visible = showMarker;
+        if (showMarker) {
+          const invScale = projScale > 0 ? 1 / projScale : 1;
+          const relGroundY = (deckY - obs.y) * invScale + 0.08;
+          entry.groundMarker.position.y = relGroundY;
+          const pulse = 0.94 + Math.sin(elapsedSec * 12 + obs.id) * 0.12;
+          entry.groundMarker.scale.set(pulse, 1, pulse);
+          if (entry.groundBeam) {
+            const beamHeight = Math.max(0.15, -relGroundY + 0.65);
+            entry.groundBeam.scale.set(1, beamHeight, 1);
+            entry.groundBeam.position.y = beamHeight * 0.5;
+          }
+        }
+      }
+      if (entry.counterHalo) {
+        entry.counterHalo.visible = isCounterProj;
+        if (isCounterProj) {
+          const hp = 1 + Math.sin(elapsedSec * 14) * 0.12;
+          entry.counterHalo.scale.setScalar(hp);
+          entry.counterHalo.rotation.z = elapsedSec * 4.5;
+          entry.counterHalo.rotation.y = elapsedSec * 3.1;
+        }
+      }
 
       if (entry.sparkLines) {
         const attr = entry.sparkLines.geometry.attributes.position as THREE.BufferAttribute;
@@ -1125,9 +1426,12 @@ export class ObstaclesAndPickups {
           entry.rotor.rotation.y = elapsedSec * 4.4 + obs.id * 0.3;
           entry.rotor.rotation.x = elapsedSec * 2.1;
           entry.rotor.scale.setScalar(1 + Math.sin(elapsedSec * 10 + obs.id) * 0.08);
-        } else if (obs.kind === 'pumpkin_bomb' || obs.kind === 'spot_portal') {
-          entry.rotor.rotation.z = elapsedSec * 6.5;
-          entry.rotor.rotation.y = elapsedSec * 3.2;
+        } else if (obs.kind === 'pumpkin_bomb') {
+          entry.rotor.rotation.y = elapsedSec * 2.6 + obs.id * 0.4;
+          entry.rotor.rotation.z = Math.sin(elapsedSec * 8 + obs.id) * 0.25;
+        } else if (obs.kind === 'spot_portal') {
+          entry.rotor.rotation.z = elapsedSec * 5.8;
+          entry.rotor.rotation.y = Math.sin(elapsedSec * 3.2) * 0.2;
         } else if (obs.kind === 'block_full') {
           entry.rotor.position.y = Math.abs(Math.sin(elapsedSec * 3.5 + obs.id)) * 0.06;
         }
@@ -1195,7 +1499,7 @@ export class ObstaclesAndPickups {
     }
   }
 
-  /** Shows clear pulsing red/gold lane telegraph strips during boss attacks. */
+  /** Shows bold scrolling danger-chevron strips, emerald safe-lane guides, and overhead beam warning. */
   syncBossTelegraph(
     boss: BossSnapshot | null,
     playerZ: number,
@@ -1204,33 +1508,74 @@ export class ObstaclesAndPickups {
     zSign: -1 | 1 = -1,
     elapsedSec = 0,
   ): void {
-    const show =
-      boss !== null &&
-      !boss.isDefeated &&
-      boss.telegraphLane !== undefined &&
-      boss.telegraphProgress > 0.04;
+    const hasDangerLanes = Boolean(boss?.activeDangerLanes && boss.activeDangerLanes.length > 0);
+    const hasTelegraph = Boolean(
+      boss &&
+        !boss.isDefeated &&
+        (hasDangerLanes ||
+          boss.counterWindowOpen ||
+          (boss.telegraphLane !== undefined && boss.telegraphProgress > 0.04)),
+    );
 
-    if (!show || !boss) {
+    if (!hasTelegraph || !boss) {
       for (const m of this.telegraphStrips) m.visible = false;
+      for (const s of this.safeStrips) s.visible = false;
+      this.overheadBarGroup.visible = false;
       return;
     }
 
-    const pulse = 0.3 + 0.5 * Math.abs(Math.sin(elapsedSec * (8 + boss.telegraphProgress * 18)));
-    this.telegraphMat.color.set(boss.counterWindowOpen ? '#ffd824' : '#ff2b4a');
-    this.telegraphMat.opacity = pulse * (0.45 + boss.telegraphProgress * 0.45);
+    // Resolve the full set of threatened lanes (supporting multi-lane & live in-flight projectiles).
+    const threatened = new Set<number>();
+    if (boss.activeDangerLanes && boss.activeDangerLanes.length > 0) {
+      for (const l of boss.activeDangerLanes) threatened.add(l);
+    } else if (boss.telegraphLanes && boss.telegraphLanes.length > 0) {
+      for (const l of boss.telegraphLanes) threatened.add(l);
+    } else if (boss.telegraphLane === 'all' || boss.telegraphLane === 'overhead') {
+      threatened.add(-1);
+      threatened.add(0);
+      threatened.add(1);
+    } else if (boss.telegraphLane !== undefined) {
+      threatened.add(boss.telegraphLane);
+    }
 
-    const aheadZ = playerZ + zSign * 11;
+    // Scroll hazard chevrons smoothly toward the player.
+    this.dangerStripTex.offset.y = (elapsedSec * 2.2) % 1;
+    const pulse = 0.55 + 0.4 * Math.abs(Math.sin(elapsedSec * (9 + boss.telegraphProgress * 12)));
+    if (boss.counterWindowOpen) {
+      this.telegraphMat.color.set('#48f5ff');
+      this.telegraphMat.opacity = 0.58 + Math.sin(elapsedSec * 14) * 0.2;
+    } else {
+      this.telegraphMat.color.set('#ff3652');
+      this.telegraphMat.opacity = Math.min(0.92, pulse * (0.68 + boss.telegraphProgress * 0.28));
+    }
+
+    const aheadZ = playerZ + zSign * 14;
+    const showSafeContrast = !boss.counterWindowOpen && threatened.size >= 1 && threatened.size <= 2;
+    this.safeStripMat.opacity = 0.42 + Math.sin(elapsedSec * 7) * 0.1;
+
     for (let i = 0; i < 3; i++) {
       const laneIdx = i - 1;
-      const active =
-        boss.telegraphLane === 'all' ||
-        boss.telegraphLane === 'overhead' ||
-        boss.telegraphLane === laneIdx;
+      const isDanger = threatened.has(laneIdx);
       const strip = this.telegraphStrips[i];
-      strip.visible = active;
-      if (active) {
+      strip.visible = isDanger;
+      if (isDanger) {
         strip.position.set(laneIdx * laneWidth, deckY + 0.06, aheadZ);
       }
+
+      const safeStrip = this.safeStrips[i];
+      const isSafe = showSafeContrast && !isDanger;
+      safeStrip.visible = isSafe;
+      if (isSafe) {
+        safeStrip.position.set(laneIdx * laneWidth, deckY + 0.05, aheadZ);
+      }
+    }
+
+    // Overhead crimson laser warning bar for Spider-Man 2099's slide-under beam.
+    const showOverhead = Boolean(boss.incomingOverhead || boss.telegraphLane === 'overhead');
+    this.overheadBarGroup.visible = showOverhead;
+    if (showOverhead) {
+      this.overheadBarMat.opacity = 0.62 + Math.abs(Math.sin(elapsedSec * 14)) * 0.34;
+      this.overheadBarGroup.position.set(0, deckY + 1.65, playerZ + zSign * 9.5);
     }
   }
 
@@ -1252,7 +1597,18 @@ export class ObstaclesAndPickups {
     disposePool(this.pickupPools);
 
     if (this.telegraphStrips[0]) this.telegraphStrips[0].geometry.dispose();
+    if (this.safeStrips[0]) this.safeStrips[0].geometry.dispose();
+    this.overheadBarGroup.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && m.geometry) m.geometry.dispose();
+    });
+    this.dangerStripTex.dispose();
+    this.safeStripTex.dispose();
     this.telegraphMat.dispose();
+    this.safeStripMat.dispose();
+    this.overheadBarMat.dispose();
+    for (const mat of this.groundMarkerMats) mat.dispose();
+    this.groundMarkerMats.length = 0;
 
     this.inkMat.dispose();
     this.redPipeMat.dispose();
@@ -1290,6 +1646,11 @@ export class ObstaclesAndPickups {
     this.iso8Mat.dispose();
     this.shieldOrbMat.dispose();
     this.pumpkinMat.dispose();
+    this.bossPumpkinGreenMat.dispose();
+    this.bossWhiteCoreMat.dispose();
+    this.bossLaserMat.dispose();
+    this.bossCounterCyanMat.dispose();
+    this.bossCounterGoldMat.dispose();
     this.voidMat.dispose();
     this.portalHaloMat.dispose();
   }

@@ -6,6 +6,9 @@ import {
   type BossEvent,
   type BossId,
 } from '../../src/bosses/BossController';
+import { createDefaultSave, setActiveCharacter, unlockAllSandbox } from '../../src/data/storage';
+import { GameLoop, type BossBridge } from '../../src/engine/GameLoop';
+import type { BossSnapshot, LaneIndex } from '../../src/types/game';
 
 function advanceUntil(
   boss: BossController,
@@ -190,5 +193,135 @@ describe('BossController', () => {
     expect(boss.getActiveProjectiles()).toEqual([]);
     expect(boss.getTimeScale()).toBe(1);
     expect(boss.tryCounter()).toBe(false);
+  });
+
+  it.each(BOSS_IDS)(
+    'keeps %s projectiles slower (<= 22 m/s), farther (>= 18m), and accurately telegraphs every bombed lane',
+    (bossId: BossId) => {
+      const boss = new BossController();
+      boss.startBoss(bossId, 1.0, { rngSeed: 17 });
+      boss.skipIntro();
+
+      let sawSpawn = false;
+      let sawMultiLaneTelegraph = false;
+      for (let i = 0; i < 320; i++) {
+        const events = boss.update(0.05, 0, false, false, false);
+        const snap = boss.getSnapshot()!;
+
+        if (snap.telegraphLanes && snap.telegraphLanes.length >= 2) {
+          sawMultiLaneTelegraph = true;
+          expect(snap.activeDangerLanes).toBeDefined();
+          for (const lane of snap.telegraphLanes) {
+            expect(snap.activeDangerLanes).toContain(lane);
+          }
+        }
+
+        const spawns = events.filter((e): e is Extract<BossEvent, { type: 'projectile_spawn' }> =>
+          e.type === 'projectile_spawn',
+        );
+        if (spawns.length > 0) {
+          sawSpawn = true;
+          const nonCounter = spawns.map((s) => s.projectile).filter((p) => !p.counterable);
+          if (nonCounter.length >= 2) {
+            const spawnedLanes = Array.from(new Set(nonCounter.map((p) => p.lane))) as LaneIndex[];
+            for (const l of spawnedLanes) {
+              expect(snap.activeDangerLanes).toContain(l);
+            }
+          }
+          for (const s of spawns) {
+            const p = s.projectile;
+            expect(p.initialZ).toBeGreaterThanOrEqual(18);
+            expect(p.speedZ).toBeLessThanOrEqual(22);
+            expect(p.initialZ / p.speedZ).toBeGreaterThanOrEqual(0.95);
+          }
+          break;
+        }
+      }
+
+      expect(sawSpawn).toBe(true);
+      if (bossId === 'green_goblin' || bossId === 'the_spot' || bossId === 'doc_ock') {
+        expect(sawMultiLaneTelegraph).toBe(true);
+      }
+    },
+  );
+
+  it('triggers a forgiving stumble on the first unshielded boss hit and only KOs on the second hit', () => {
+    let pendingHit: { hit: boolean; reason: string } | null = null;
+    let fakeSnap: BossSnapshot | null = null;
+    const bridge: BossBridge = {
+      spawnBoss: (bossId) => {
+        fakeSnap = {
+          characterId: bossId,
+          name: 'Green Goblin',
+          shortName: 'Goblin',
+          phase: 'attack',
+          hp: 120,
+          maxHp: 120,
+          maxBars: 3,
+          currentBar: 3,
+          telegraphProgress: 0,
+          attackCooldown: 1,
+          counterWindowOpen: false,
+          flurryTimeLeft: 0,
+          flurryDuration: 2.6,
+          flurryTaps: 0,
+          flurryTargetTaps: 8,
+          distanceFromPlayer: 22,
+          isDefeated: false,
+          accentColor: '#59ff38',
+        };
+      },
+      update: () => fakeSnap,
+      getSnapshot: () => fakeSnap,
+      getTimeScale: () => 1,
+      handleCounterInput: () => ({ hit: false, damage: 0 }),
+      handleFlurryTap: () => ({ hit: false, damage: 0, completed: false }),
+      damageBoss: () => {},
+      triggerFlurry: () => {},
+      skipIntro: () => {},
+      clear: () => {
+        fakeSnap = null;
+        pendingHit = null;
+      },
+      consumeHitPlayer: () => {
+        const out = pendingHit;
+        pendingHit = null;
+        return out;
+      },
+    };
+
+    let save = unlockAllSandbox(createDefaultSave(), true);
+    save = setActiveCharacter(save, 'classic_spiderman');
+    const loop = new GameLoop({
+      save,
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 12,
+      bossBridge: bridge,
+    });
+
+    loop.startStoryIssue(2);
+    loop.getDebugHooks().spawnBossNow('green_goblin');
+    for (let i = 0; i < 60; i++) {
+      loop.step(0.05);
+    }
+    expect(loop.getHudSnapshot().screen).toBe('playing');
+    expect(loop.getHudSnapshot().hp).toBe(2);
+
+    // First unshielded boss hit -> stumble (hp: 2 -> 1), NOT game over!
+    pendingHit = { hit: true, reason: 'PUMPKIN BOMB' };
+    loop.step(0.05);
+    expect(loop.getHudSnapshot().screen).toBe('playing');
+    expect(loop.getHudSnapshot().hp).toBe(1);
+
+    // Advance past post-hit invulnerability window, then second hit KOs.
+    for (let i = 0; i < 45; i++) {
+      loop.step(0.05);
+    }
+    pendingHit = { hit: true, reason: 'PUMPKIN BOMB' };
+    loop.step(0.05);
+    expect(loop.getHudSnapshot().screen).toBe('gameover');
+
+    loop.destroy();
   });
 });

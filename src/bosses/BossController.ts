@@ -241,14 +241,14 @@ interface BossTuning {
 
 const BOSS_TUNING: Record<BossId, BossTuning> = {
   green_goblin: {
-    minDist: 14,
-    maxDist: 22,
+    minDist: 20,
+    maxDist: 26,
     baseY: 2.8,
     hoverAmpY: 0.65,
-    baseProjectileSpeed: 23.5,
-    baseTelegraphSec: 0.58,
-    baseCooldownSec: 0.7,
-    baseCounterWindowSec: 1.55,
+    baseProjectileSpeed: 13.5,
+    baseTelegraphSec: 1.05,
+    baseCooldownSec: 1.35,
+    baseCounterWindowSec: 2.15,
     attacksBeforeCounter: 2,
     counterKind: 'mega_pumpkin',
     counterObstacleKind: 'pumpkin_bomb',
@@ -260,15 +260,15 @@ const BOSS_TUNING: Record<BossId, BossTuning> = {
     defeatIso8: 2,
   },
   the_spot: {
-    minDist: 15,
-    maxDist: 21,
+    minDist: 20,
+    maxDist: 25,
     baseY: 1.1,
     hoverAmpY: 0.45,
-    baseProjectileSpeed: 25.5,
-    baseTelegraphSec: 0.54,
-    baseCooldownSec: 0.64,
-    baseCounterWindowSec: 1.45,
-    attacksBeforeCounter: 3,
+    baseProjectileSpeed: 14.5,
+    baseTelegraphSec: 1.0,
+    baseCooldownSec: 1.3,
+    baseCounterWindowSec: 2.05,
+    attacksBeforeCounter: 2,
     counterKind: 'singularity_orb',
     counterObstacleKind: 'spot_portal',
     counterLabel: 'SINGULARITY!',
@@ -279,15 +279,15 @@ const BOSS_TUNING: Record<BossId, BossTuning> = {
     defeatIso8: 2,
   },
   doc_ock: {
-    minDist: 14,
-    maxDist: 19,
+    minDist: 19,
+    maxDist: 24,
     baseY: 0.0,
     hoverAmpY: 0.14,
-    baseProjectileSpeed: 27,
-    baseTelegraphSec: 0.52,
-    baseCooldownSec: 0.6,
-    baseCounterWindowSec: 1.4,
-    attacksBeforeCounter: 3,
+    baseProjectileSpeed: 15.0,
+    baseTelegraphSec: 0.98,
+    baseCooldownSec: 1.25,
+    baseCounterWindowSec: 2.0,
+    attacksBeforeCounter: 2,
     counterKind: 'reactor_core',
     counterObstacleKind: 'ac_unit',
     counterLabel: 'REACTOR CORE!',
@@ -298,15 +298,15 @@ const BOSS_TUNING: Record<BossId, BossTuning> = {
     defeatIso8: 3,
   },
   spiderman_2099: {
-    minDist: 13.5,
-    maxDist: 20,
+    minDist: 19,
+    maxDist: 25,
     baseY: 0.35,
     hoverAmpY: 0.4,
-    baseProjectileSpeed: 30,
-    baseTelegraphSec: 0.48,
-    baseCooldownSec: 0.54,
-    baseCounterWindowSec: 1.32,
-    attacksBeforeCounter: 3,
+    baseProjectileSpeed: 16.0,
+    baseTelegraphSec: 0.95,
+    baseCooldownSec: 1.22,
+    baseCounterWindowSec: 1.95,
+    attacksBeforeCounter: 2,
     counterKind: 'hardlight_disc',
     counterObstacleKind: 'laser_web_wall',
     counterLabel: 'HARD-LIGHT DISC!',
@@ -349,6 +349,8 @@ interface PendingAttackSpec {
   attackName: string;
   telegraphType: string;
   telegraphLane: BossTelegraphLane;
+  telegraphLanes: LaneIndex[];
+  actionHint: string;
   counterable: boolean;
   spawn: () => BossProjectile[];
 }
@@ -385,6 +387,8 @@ export class BossController {
   private telegraphActive = false;
   private activeTelegraphType: string | undefined;
   private activeTelegraphLane: BossTelegraphLane | undefined;
+  private activeTelegraphLanes: LaneIndex[] = [];
+  private activeActionHint: string | undefined;
   private pendingAttack: PendingAttackSpec | null = null;
   private clipAttackTimer = 0;
 
@@ -445,6 +449,8 @@ export class BossController {
     this.telegraphActive = false;
     this.activeTelegraphType = undefined;
     this.activeTelegraphLane = undefined;
+    this.activeTelegraphLanes = [];
+    this.activeActionHint = undefined;
     this.pendingAttack = null;
     this.clipAttackTimer = 0;
 
@@ -490,6 +496,8 @@ export class BossController {
     this.telegraphActive = false;
     this.activeTelegraphType = undefined;
     this.activeTelegraphLane = undefined;
+    this.activeTelegraphLanes = [];
+    this.activeActionHint = undefined;
     this.telegraphProgress = 0;
     this.projectiles = [];
     this.pendingEvents = [];
@@ -553,7 +561,7 @@ export class BossController {
 
       case 'approach': {
         if (this.phaseTimer >= APPROACH_DURATION_SEC) {
-          this.attackCooldown = 0.25;
+          this.attackCooldown = 0.55;
           this.setPhase('attack');
         }
         break;
@@ -571,7 +579,8 @@ export class BossController {
           }
         } else {
           this.attackCooldown = Math.max(0, this.attackCooldown - dt);
-          if (this.attackCooldown <= 0) {
+          const waveClear = this.projectiles.every((p) => p.reflected || p.z < 5);
+          if (this.attackCooldown <= 0 && waveClear) {
             if (this.shouldLaunchCounterable(tuning)) {
               this.beginCounterableTelegraph(playerLane, tuning);
             } else {
@@ -593,7 +602,7 @@ export class BossController {
           this.closeCounterWindow(false);
           if (this.bossId) {
             this.attacksInStage = 0;
-            this.attackCooldown = tuning.baseCooldownSec * 0.7;
+            this.attackCooldown = tuning.baseCooldownSec * 0.8;
             this.setPhase('attack');
           }
         }
@@ -603,7 +612,7 @@ export class BossController {
       case 'stagger': {
         if (this.phaseTimer >= STAGGER_DURATION_SEC) {
           this.attacksInStage = 0;
-          this.attackCooldown = Math.max(0.35, tuning.baseCooldownSec * (0.9 - (this.combatStage - 1) * 0.14));
+          this.attackCooldown = Math.max(0.75, tuning.baseCooldownSec * 0.8);
           this.setPhase('attack');
         }
         break;
@@ -832,6 +841,37 @@ export class BossController {
         ? 0
         : (clamp(Math.ceil((this.hp / this.maxHp) * TOTAL_BARS), 1, TOTAL_BARS) as number);
 
+    const dangerSet = new Set<LaneIndex>();
+    if (this.telegraphActive) {
+      for (const lane of this.activeTelegraphLanes) {
+        dangerSet.add(lane);
+      }
+    }
+    let incomingOverhead = this.telegraphActive && this.activeTelegraphLane === 'overhead';
+    for (const proj of this.projectiles) {
+      if (proj.reflected || proj.resolved || proj.z <= -0.5) {
+        continue;
+      }
+      if (proj.requiresSlide && proj.lane === 'all') {
+        incomingOverhead = true;
+      }
+      if (!proj.counterable) {
+        if (proj.lane === 'all') {
+          dangerSet.add(-1);
+          dangerSet.add(0);
+          dangerSet.add(1);
+        } else {
+          dangerSet.add(proj.lane);
+        }
+      }
+    }
+    const activeDangerLanes = Array.from(dangerSet).sort((a, b) => a - b) as LaneIndex[];
+    const telegraphActionHint = this.counterWindowOpen
+      ? 'TAP / SPACE TO COUNTER!'
+      : incomingOverhead
+        ? 'SLIDE UNDER!'
+        : this.activeActionHint ?? (activeDangerLanes.length > 0 ? 'DODGE TO SAFE LANE!' : undefined);
+
     return {
       characterId: this.bossId,
       name: def.name,
@@ -843,6 +883,10 @@ export class BossController {
       currentBar,
       telegraphType: this.activeTelegraphType,
       telegraphLane: this.activeTelegraphLane,
+      telegraphLanes: this.activeTelegraphLanes.length > 0 ? [...this.activeTelegraphLanes] : undefined,
+      activeDangerLanes,
+      telegraphActionHint,
+      incomingOverhead,
       telegraphProgress: Number(this.telegraphProgress.toFixed(3)),
       attackCooldown: Number(this.attackCooldown.toFixed(3)),
       counterWindowOpen: this.counterWindowOpen,
@@ -940,6 +984,8 @@ export class BossController {
     this.telegraphProgress = 0;
     this.activeTelegraphType = undefined;
     this.activeTelegraphLane = undefined;
+    this.activeTelegraphLanes = [];
+    this.activeActionHint = undefined;
     this.pendingAttack = null;
   }
 
@@ -1013,14 +1059,14 @@ export class BossController {
   }
 
   private computeCounterWindowSec(tuning: BossTuning): number {
-    const scalePenalty = (this.levelScale - 1) * 0.14;
-    const stagePenalty = (this.combatStage - 1) * 0.08;
-    return Math.max(1.15, tuning.baseCounterWindowSec - scalePenalty - stagePenalty + this.counterWindowBonusSec);
+    const scalePenalty = (this.levelScale - 1) * 0.08;
+    const stagePenalty = (this.combatStage - 1) * 0.06;
+    return Math.max(1.55, tuning.baseCounterWindowSec - scalePenalty - stagePenalty + this.counterWindowBonusSec);
   }
 
   private computeProjectileSpeed(tuning: BossTuning, multiplier = 1): number {
-    const stageBoost = 1 + (this.combatStage - 1) * 0.12;
-    const levelBoost = 1 + (this.levelScale - 1) * 0.15;
+    const stageBoost = 1 + (this.combatStage - 1) * 0.06;
+    const levelBoost = 1 + Math.min(0.18, (this.levelScale - 1) * 0.08);
     return tuning.baseProjectileSpeed * stageBoost * levelBoost * multiplier;
   }
 
@@ -1034,12 +1080,14 @@ export class BossController {
       return;
     }
     const spec = this.buildAttackSpec(this.bossId, playerLane, tuning);
-    const stageSpeedup = 1 - (this.combatStage - 1) * 0.1;
-    this.telegraphDuration = Math.max(0.38, tuning.baseTelegraphSec * stageSpeedup);
+    const stageSpeedup = 1 - (this.combatStage - 1) * 0.06;
+    this.telegraphDuration = Math.max(0.76, tuning.baseTelegraphSec * stageSpeedup);
     this.telegraphProgress = 0;
     this.telegraphActive = true;
     this.activeTelegraphType = spec.telegraphType;
     this.activeTelegraphLane = spec.telegraphLane;
+    this.activeTelegraphLanes = [...spec.telegraphLanes];
+    this.activeActionHint = spec.actionHint;
     this.pendingAttack = spec;
     this.clipAttackTimer = this.telegraphDuration + 0.35;
 
@@ -1060,24 +1108,28 @@ export class BossController {
     }
     const bossId = this.bossId;
     const targetLane = playerLane;
-    const duration = Math.max(0.46, tuning.baseTelegraphSec * 0.85);
+    const duration = Math.max(0.75, tuning.baseTelegraphSec * 0.85);
 
     this.telegraphDuration = duration;
     this.telegraphProgress = 0;
     this.telegraphActive = true;
     this.activeTelegraphType = tuning.counterKind;
     this.activeTelegraphLane = targetLane;
+    this.activeTelegraphLanes = [targetLane];
+    this.activeActionHint = 'TAP / SPACE TO COUNTER!';
     this.clipAttackTimer = duration + 0.4;
 
     this.pendingAttack = {
       attackName: tuning.counterLabel,
       telegraphType: tuning.counterKind,
       telegraphLane: targetLane,
+      telegraphLanes: [targetLane],
+      actionHint: 'TAP / SPACE TO COUNTER!',
       counterable: true,
       spawn: () => {
         const windowSec = this.computeCounterWindowSec(tuning);
-        const startZ = Math.max(12, this.worldPos.z - 1.2);
-        const glideSpeed = Math.max(6.5, (startZ - 2.0) / Math.max(0.8, windowSec));
+        const startZ = Math.max(18, this.worldPos.z - 1.0);
+        const glideSpeed = Math.max(5.5, (startZ - 2.6) / Math.max(1.2, windowSec));
         return [
           this.createProjectile({
             bossId,
@@ -1096,7 +1148,7 @@ export class BossController {
             color: tuning.counterColor,
             secondaryColor: tuning.counterSecondary,
             label: tuning.counterLabel,
-            arcHeight: bossId === 'green_goblin' ? 1.8 : 0.4,
+            arcHeight: bossId === 'green_goblin' ? 1.5 : 0.4,
           }),
         ];
       },
@@ -1141,6 +1193,8 @@ export class BossController {
       this.activeCounterProjectileId = counterProj.id;
       this.activeTelegraphType = tuning.counterKind;
       this.activeTelegraphLane = counterProj.lane;
+      this.activeTelegraphLanes = counterProj.lane === 'all' ? [-1, 0, 1] : [counterProj.lane];
+      this.activeActionHint = 'TAP / SPACE TO COUNTER!';
       this.setPhase('vulnerable');
       this.pendingEvents.push({
         type: 'counter_window_open',
@@ -1155,7 +1209,9 @@ export class BossController {
     this.attacksInStage += 1;
     this.activeTelegraphType = undefined;
     this.activeTelegraphLane = undefined;
-    const stageCooldownScale = Math.max(0.55, 1 - (this.combatStage - 1) * 0.14);
+    this.activeTelegraphLanes = [];
+    this.activeActionHint = undefined;
+    const stageCooldownScale = Math.max(0.75, 1 - (this.combatStage - 1) * 0.08);
     this.attackCooldown = tuning.baseCooldownSec * stageCooldownScale;
   }
 
@@ -1167,7 +1223,7 @@ export class BossController {
     const idx = this.patternCursor;
     this.patternCursor += 1;
     const baseSpeed = this.computeProjectileSpeed(tuning);
-    const startZ = Math.max(12, this.worldPos.z - 0.8);
+    const startZ = Math.max(18, this.worldPos.z - 0.8);
 
     switch (bossId) {
       case 'green_goblin': {
@@ -1179,6 +1235,8 @@ export class BossController {
             attackName: 'PUMPKIN VOLLEY',
             telegraphType: 'pumpkin_bomb',
             telegraphLane: lanes[0],
+            telegraphLanes: lanes,
+            actionHint: 'DODGE TO SAFE LANE!',
             counterable: false,
             spawn: () =>
               lanes.map((lane, i) =>
@@ -1188,7 +1246,7 @@ export class BossController {
                   obstacleKind: 'pumpkin_bomb',
                   lane,
                   y: 0.75,
-                  z: startZ + i * 3.8,
+                  z: startZ + i * 2.6,
                   speedZ: baseSpeed,
                   width: 1.15,
                   height: 1.15,
@@ -1199,7 +1257,7 @@ export class BossController {
                   color: '#ff7b00',
                   secondaryColor: '#59ff38',
                   label: 'PUMPKIN BOMB',
-                  arcHeight: 2.3,
+                  arcHeight: 1.75,
                 }),
               ),
           };
@@ -1211,6 +1269,8 @@ export class BossController {
           attackName: 'TWIN SPREAD',
           telegraphType: 'pumpkin_bomb',
           telegraphLane: twinLanes[0],
+          telegraphLanes: twinLanes,
+          actionHint: 'DODGE TO SAFE LANE!',
           counterable: false,
           spawn: () =>
             twinLanes.map((lane) =>
@@ -1221,7 +1281,7 @@ export class BossController {
                 lane,
                 y: 0.85,
                 z: startZ,
-                speedZ: baseSpeed * 1.06,
+                speedZ: baseSpeed * 1.02,
                 width: 1.2,
                 height: 1.2,
                 depth: 1.2,
@@ -1231,7 +1291,7 @@ export class BossController {
                 color: '#59ff38',
                 secondaryColor: '#8d2eff',
                 label: 'PUMPKIN BOMB',
-                arcHeight: 1.9,
+                arcHeight: 1.55,
               }),
             ),
         };
@@ -1245,6 +1305,8 @@ export class BossController {
             attackName: 'PORTAL TRAP',
             telegraphType: 'spot_portal_trap',
             telegraphLane: lanes[0],
+            telegraphLanes: lanes,
+            actionHint: 'JUMP OR DODGE!',
             counterable: false,
             spawn: () =>
               lanes.map((lane, i) =>
@@ -1255,7 +1317,7 @@ export class BossController {
                   lane,
                   y: 0.12,
                   z: startZ + i * 2.4,
-                  speedZ: baseSpeed * 0.96,
+                  speedZ: baseSpeed * 0.94,
                   width: 1.7,
                   height: 0.35,
                   depth: 1.8,
@@ -1270,31 +1332,29 @@ export class BossController {
               ),
           };
         }
-        // Triple floating orb salvo staggered along lanes
-        const order: LaneIndex[] = [
-          playerLane,
-          ALL_LANES[(ALL_LANES.indexOf(playerLane) + 1) % 3],
-          ALL_LANES[(ALL_LANES.indexOf(playerLane) + 2) % 3],
-        ];
+        // Staggered 2-lane void orb pair leaving 1 safe lane (and jumpable too!)
+        const lanes = this.pickTwoLanes(playerLane);
         return {
           attackName: 'VOID ORB SALVO',
           telegraphType: 'spot_orb',
-          telegraphLane: order[0],
+          telegraphLane: lanes[0],
+          telegraphLanes: lanes,
+          actionHint: 'JUMP OR DODGE!',
           counterable: false,
           spawn: () =>
-            order.map((lane, i) =>
+            lanes.map((lane, i) =>
               this.createProjectile({
                 bossId,
                 kind: 'spot_orb',
                 obstacleKind: 'spot_portal',
                 lane,
-                y: 1.3,
-                z: startZ + i * 5.6,
-                speedZ: baseSpeed * 1.12,
+                y: 1.25,
+                z: startZ + i * 5.2,
+                speedZ: baseSpeed * 1.03,
                 width: 1.1,
                 height: 1.1,
                 depth: 1.1,
-                requiresJump: false,
+                requiresJump: true,
                 requiresSlide: false,
                 counterable: false,
                 color: '#7d4dff',
@@ -1314,6 +1374,8 @@ export class BossController {
             attackName: 'TENTACLE SLAM',
             telegraphType: 'tentacle_slam',
             telegraphLane: lanes[0],
+            telegraphLanes: lanes,
+            actionHint: 'JUMP OR DODGE!',
             counterable: false,
             spawn: () =>
               lanes.map((lane, i) =>
@@ -1324,7 +1386,7 @@ export class BossController {
                   lane,
                   y: 0.65,
                   z: startZ + i * 2.0,
-                  speedZ: baseSpeed * 1.05,
+                  speedZ: baseSpeed * 1.0,
                   width: 1.85,
                   height: 1.25,
                   depth: 1.6,
@@ -1345,6 +1407,8 @@ export class BossController {
           attackName: 'DEBRIS HURL',
           telegraphType: 'ac_debris',
           telegraphLane: lanes[0],
+          telegraphLanes: lanes,
+          actionHint: 'JUMP OR DODGE!',
           counterable: false,
           spawn: () =>
             lanes.map((lane, i) =>
@@ -1354,18 +1418,18 @@ export class BossController {
                 obstacleKind: 'ac_unit',
                 lane,
                 y: 1.0,
-                z: startZ + i * 4.4,
-                speedZ: baseSpeed * 1.08,
+                z: startZ + i * 3.8,
+                speedZ: baseSpeed * 1.02,
                 width: 1.5,
                 height: 1.35,
                 depth: 1.4,
-                requiresJump: false,
+                requiresJump: true,
                 requiresSlide: false,
                 counterable: false,
                 color: '#7a8499',
                 secondaryColor: '#ffae00',
                 label: 'ROOFTOP DEBRIS',
-                arcHeight: 1.75,
+                arcHeight: 1.45,
               }),
             ),
         };
@@ -1380,6 +1444,8 @@ export class BossController {
             attackName: 'LASER-WEB SWEEP',
             telegraphType: 'laser_web_sweep',
             telegraphLane: lanes[0],
+            telegraphLanes: lanes,
+            actionHint: 'DODGE TO SAFE LANE!',
             counterable: false,
             spawn: () =>
               lanes.map((lane, i) =>
@@ -1390,7 +1456,7 @@ export class BossController {
                   lane,
                   y: 1.25,
                   z: startZ + i * 3.0,
-                  speedZ: baseSpeed * 1.18,
+                  speedZ: baseSpeed * 1.06,
                   width: 1.9,
                   height: 2.2,
                   depth: 0.7,
@@ -1411,6 +1477,8 @@ export class BossController {
             attackName: 'HARD-LIGHT BEAM',
             telegraphType: 'hardlight_beam',
             telegraphLane: 'overhead',
+            telegraphLanes: [-1, 0, 1],
+            actionHint: 'SLIDE UNDER!',
             counterable: false,
             spawn: () => [
               this.createProjectile({
@@ -1420,7 +1488,7 @@ export class BossController {
                 lane: 'all',
                 y: 1.55,
                 z: startZ,
-                speedZ: baseSpeed * 1.04,
+                speedZ: baseSpeed * 0.98,
                 width: BOSS_LANE_WIDTH * 3.2,
                 height: 0.9,
                 depth: 0.9,
@@ -1440,6 +1508,8 @@ export class BossController {
           attackName: 'CLAW LUNGE',
           telegraphType: 'claw_lunge',
           telegraphLane: playerLane,
+          telegraphLanes: [playerLane],
+          actionHint: 'DODGE SIDEWAYS!',
           counterable: false,
           spawn: () => [
             this.createProjectile({
@@ -1449,7 +1519,7 @@ export class BossController {
               lane: playerLane,
               y: 1.2,
               z: startZ,
-              speedZ: baseSpeed * 1.32,
+              speedZ: baseSpeed * 1.08,
               width: 1.55,
               height: 1.85,
               depth: 1.4,
@@ -1521,7 +1591,7 @@ export class BossController {
         proj.y = targetY + Math.sin(u * Math.PI) * proj.arcHeight;
       }
 
-      if (!proj.resolved && proj.z <= 0.9 && proj.z >= -1.0) {
+      if (!proj.resolved && proj.z <= 0.55 && proj.z >= -0.45) {
         const laneHit = proj.lane === 'all' || proj.lane === playerLane;
         let dodgedByVertical = false;
         if (proj.requiresSlide && playerSliding) {
