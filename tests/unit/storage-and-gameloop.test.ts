@@ -261,7 +261,7 @@ describe('GameLoop', () => {
     loop.destroy();
   });
 
-  it('escalates speed and rotates bosses in Unlimited Mode', () => {
+  it('escalates speed and paces bosses by score in Unlimited Mode', () => {
     const loop = new GameLoop({
       save: createDefaultSave(),
       persistSave: false,
@@ -274,7 +274,7 @@ describe('GameLoop', () => {
     const startSpeed = loop.getHudSnapshot().speed;
     expect(startSpeed).toBe(14.5);
 
-    // Move far ahead -> speed escalates smoothly along the gentler 5000m curve toward 34 m/s.
+    // Move far ahead -> speed escalates smoothly along the 3800m curve toward 34 m/s.
     dbg.setInvulnerable(true);
     dbg.setDistance(2400);
     for (let i = 0; i < 120; i++) {
@@ -283,24 +283,107 @@ describe('GameLoop', () => {
     expect(loop.getHudSnapshot().speed).toBeGreaterThan(startSpeed + 6);
     expect(loop.getHudSnapshot().speed).toBeLessThan(34.5);
 
-    // Force boss progression across 2 consecutive endless intervals -> rotates distinct villain IDs.
+    // Continue past 3800m -> speed keeps climbing smoothly toward the 52 m/s endless ceiling.
+    dbg.setDistance(7200);
+    for (let i = 0; i < 120; i++) {
+      loop.step(0.05);
+    }
+    expect(loop.getHudSnapshot().speed).toBeGreaterThan(39);
+    expect(loop.getHudSnapshot().speed).toBeLessThanOrEqual(52.5);
+
+    const advanceToRooftop = (minDist: number) => {
+      let d = minDist;
+      for (let tries = 0; tries < 12; tries++) {
+        dbg.setDistance(d);
+        loop.step(0.02);
+        if (dbg.getWorld().mode === 'rooftop') {
+          return;
+        }
+        d += 65;
+      }
+      dbg.setMode('rooftop');
+    };
+
+    // Score-based boss milestones: 100k -> 250k -> 500k -> 750k with 650m post-boss normal run.
+    loop.startUnlimited('brooklyn_sunset', 12345);
+    dbg.setInvulnerable(true);
+    advanceToRooftop(2000);
+    dbg.setScore(90_000);
+    loop.step(0.02);
+    expect(loop.getHudSnapshot().boss).toBeNull();
+
+    dbg.setScore(100_000);
+    advanceToRooftop(loop.getHudSnapshot().distance);
+    expect(loop.getHudSnapshot().boss).not.toBeNull();
+
+    // Defeat Boss #1 via flurry, then verify post-boss cooldown blocks an immediate back-to-back boss.
+    dbg.triggerFlurry();
+    for (let t = 0; t < 20 && loop.getHudSnapshot().screen === 'boss_flurry'; t++) {
+      loop.triggerFlurryTap();
+    }
+    expect(loop.getHudSnapshot().screen).toBe('playing');
+    expect(loop.getHudSnapshot().boss).toBeNull();
+
+    dbg.setScore(260_000);
+    loop.step(0.02);
+    expect(loop.getHudSnapshot().boss).toBeNull();
+
+    // Clean full 4-boss rotation at 100k, 250k, 500k, 750k.
+    const milestones = [100_000, 250_000, 500_000, 750_000];
     const seenBosses: string[] = [];
     loop.startUnlimited('brooklyn_sunset', 12345);
     dbg.setInvulnerable(true);
-    for (let i = 0; i < 2; i++) {
-      dbg.setDistance(860 + i * 860);
+
+    for (let i = 0; i < milestones.length; i++) {
+      const targetScore = milestones[i];
+      if (i > 0) {
+        advanceToRooftop(loop.getHudSnapshot().distance + 700);
+      } else {
+        advanceToRooftop(10);
+      }
+      dbg.setScore(targetScore - 10_000);
+      loop.step(0.02);
+      expect(loop.getHudSnapshot().boss).toBeNull();
+
+      dbg.setScore(targetScore);
       loop.step(0.02);
       const bossId = loop.getHudSnapshot().boss?.characterId;
       expect(bossId).toBeDefined();
       seenBosses.push(bossId!);
-      // Defeat boss to return to endless running before next rotation.
+
       dbg.triggerFlurry();
       for (let t = 0; t < 20 && loop.getHudSnapshot().screen === 'boss_flurry'; t++) {
         loop.triggerFlurryTap();
       }
       expect(loop.getHudSnapshot().screen).toBe('playing');
+      expect(loop.getHudSnapshot().boss).toBeNull();
     }
-    expect(new Set(seenBosses).size).toBe(2);
+    expect(new Set(seenBosses).size).toBe(4);
+
+    // High-multiplier overshoot: finishing Boss #1 past 250k skips straight to 500k after cooldown.
+    loop.startUnlimited('brooklyn_sunset', 12345);
+    dbg.setInvulnerable(true);
+    advanceToRooftop(10);
+    dbg.setScore(100_000);
+    loop.step(0.02);
+    expect(loop.getHudSnapshot().boss).not.toBeNull();
+    dbg.triggerFlurry();
+    dbg.setScore(260_000);
+    for (let t = 0; t < 20 && loop.getHudSnapshot().screen === 'boss_flurry'; t++) {
+      loop.triggerFlurryTap();
+    }
+    expect(loop.getHudSnapshot().screen).toBe('playing');
+    advanceToRooftop(loop.getHudSnapshot().distance + 700);
+    dbg.setScore(270_000);
+    loop.step(0.02);
+    expect(loop.getHudSnapshot().boss).toBeNull();
+    dbg.setScore(490_000);
+    loop.step(0.02);
+    expect(loop.getHudSnapshot().boss).toBeNull();
+    dbg.setScore(500_000);
+    loop.step(0.02);
+    expect(loop.getHudSnapshot().boss).not.toBeNull();
+
     loop.destroy();
   });
 

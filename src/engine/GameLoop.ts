@@ -59,10 +59,14 @@ const TRACK_LOOKAHEAD_M = 250;
 const TRACK_PRUNE_BEHIND_M = 45;
 const BASE_COMBO_WINDOW_SEC = 4.2;
 const ENDLESS_PORTAL_INTERVAL_M = 260;
-const ENDLESS_BOSS_INTERVAL_M = 850;
+const ENDLESS_BOSS_FIRST_SCORE = 100_000;
+const ENDLESS_BOSS_INTERVAL_SCORE = 250_000;
+const ENDLESS_POST_BOSS_NORMAL_RUN_M = 650;
 const ENDLESS_SPEED_BASE = 14.5;
-const ENDLESS_SPEED_MAX = 34.0;
+const ENDLESS_SPEED_RAMP_TARGET = 34.0;
+const ENDLESS_SPEED_MAX = 52.0;
 const ENDLESS_SPEED_RAMP_DISTANCE = 3800;
+const ENDLESS_SPEED_TAIL_PER_M = 0.003;
 const ISO_CHARGE_MAX = 3;
 const OVERDRIVE_DURATION_SEC = 6.0;
 const COMBO_TAG_DURATION_SEC = 1.4;
@@ -180,6 +184,17 @@ function pickRandom<T>(rng: () => number, items: readonly T[]): T {
 
 function isBossCharacter(id: CharacterId): boolean {
   return (VILLAIN_IDS as readonly string[]).includes(id);
+}
+
+function computeNextEndlessBossScore(currentThreshold: number, currentScore: number): number {
+  let next =
+    currentThreshold < ENDLESS_BOSS_INTERVAL_SCORE
+      ? ENDLESS_BOSS_INTERVAL_SCORE
+      : currentThreshold + ENDLESS_BOSS_INTERVAL_SCORE;
+  while (next <= currentScore) {
+    next += ENDLESS_BOSS_INTERVAL_SCORE;
+  }
+  return next;
 }
 
 /**
@@ -308,7 +323,8 @@ export class GameLoop {
   private pickups: PickupEntity[] = [];
   private activePortalDistance?: number;
   private nextEndlessPortalZ = ENDLESS_PORTAL_INTERVAL_M;
-  private nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
+  private nextEndlessBossScore = ENDLESS_BOSS_FIRST_SCORE;
+  private nextEndlessBossMinZ = 0;
   private endlessDimensionIndex = 0;
   private endlessBossIndex = 0;
   private endlessDimensionOrder: DimensionId[] = DIMENSION_LIST.map((d) => d.id);
@@ -538,7 +554,8 @@ export class GameLoop {
     this.endlessEnvPhase = Math.floor(orderRng() * 4);
 
     this.nextEndlessPortalZ = ENDLESS_PORTAL_INTERVAL_M;
-    this.nextEndlessBossZ = ENDLESS_BOSS_INTERVAL_M;
+    this.nextEndlessBossScore = ENDLESS_BOSS_FIRST_SCORE;
+    this.nextEndlessBossMinZ = 0;
     this.resetRunState(ENDLESS_SPEED_BASE, runSeed);
     this.setScreen('playing');
     this.callbacks.onDimensionChange?.(this.dimension);
@@ -1675,10 +1692,16 @@ export class GameLoop {
         this.completeIssueVictory();
       }
     } else {
-      if (distance >= this.nextEndlessBossZ && !this.cachedBossSnapshot) {
+      const runMode = this.physics.getState().runMode;
+      if (
+        this.score >= this.nextEndlessBossScore &&
+        distance >= this.nextEndlessBossMinZ &&
+        !this.cachedBossSnapshot &&
+        runMode === 'rooftop'
+      ) {
         const villain = this.endlessBossOrder[this.endlessBossIndex % this.endlessBossOrder.length];
         this.endlessBossIndex += 1;
-        this.nextEndlessBossZ = distance + ENDLESS_BOSS_INTERVAL_M;
+        this.nextEndlessBossScore = computeNextEndlessBossScore(this.nextEndlessBossScore, this.score);
         this.spawnBoss(villain);
       }
     }
@@ -1715,6 +1738,7 @@ export class GameLoop {
 
   private spawnBoss(bossId: CharacterId): void {
     this.bossSpawnedForRun = true;
+    this.bossDefeatedId = undefined;
     const def = getCharacterDef(bossId);
     const profile = def.bossProfile;
     this.bossIntroTimerSec = BOSS_INTRO_DURATION_SEC;
@@ -1991,6 +2015,25 @@ export class GameLoop {
       this.bossBridge?.clear();
       this.internalBoss = null;
       this.cachedBossSnapshot = null;
+      this.bossDefeatedId = undefined;
+
+      const defeatDist = this.physics.getState().distance;
+      this.nextEndlessBossMinZ = defeatDist + ENDLESS_POST_BOSS_NORMAL_RUN_M;
+      if (this.score >= this.nextEndlessBossScore) {
+        this.nextEndlessBossScore = computeNextEndlessBossScore(this.nextEndlessBossScore, this.score);
+      }
+
+      const keepCutoff = defeatDist + 55;
+      const keptSegments = this.segments.filter((s) => s.startZ <= keepCutoff);
+      if (keptSegments.length > 0 && keptSegments.length < this.segments.length) {
+        const lastKept = keptSegments[keptSegments.length - 1];
+        this.segments = keptSegments;
+        this.generatedEndZ = lastKept.endZ;
+        this.currentElevation = lastKept.deckY;
+        this.obstacles = this.obstacles.filter((o) => o.z <= lastKept.endZ);
+        this.pickups = this.pickups.filter((pk) => pk.z <= lastKept.endZ);
+        this.ensureTrackGenerated();
+      }
       this.setScreen('playing');
     }
   }
@@ -2336,8 +2379,12 @@ export class GameLoop {
       return TUTORIAL_SPEED;
     }
     if (this.isEndless) {
-      const t = clamp(distance / ENDLESS_SPEED_RAMP_DISTANCE, 0, 1);
-      return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_MAX - ENDLESS_SPEED_BASE) * Math.pow(t, 0.9);
+      if (distance <= ENDLESS_SPEED_RAMP_DISTANCE) {
+        const t = clamp(distance / ENDLESS_SPEED_RAMP_DISTANCE, 0, 1);
+        return ENDLESS_SPEED_BASE + (ENDLESS_SPEED_RAMP_TARGET - ENDLESS_SPEED_BASE) * Math.pow(t, 0.9);
+      }
+      const extra = (distance - ENDLESS_SPEED_RAMP_DISTANCE) * ENDLESS_SPEED_TAIL_PER_M;
+      return Math.min(ENDLESS_SPEED_MAX, ENDLESS_SPEED_RAMP_TARGET + extra);
     }
     const progress = this.targetDistance > 0 ? clamp(distance / this.targetDistance, 0, 1) : 0;
     return this.currentIssue.speedBase + (this.currentIssue.speedMax - this.currentIssue.speedBase) * progress;

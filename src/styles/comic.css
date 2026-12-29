@@ -768,42 +768,6 @@ textarea {
   text-shadow: 2px 2px 0 var(--ink);
 }
 
-.sd-boss-lanes {
-  display: flex;
-  gap: 5px;
-}
-
-.sd-boss-lane-pill {
-  min-width: 48px;
-  padding: 2px 7px;
-  border: 2px solid var(--ink);
-  border-radius: 4px;
-  font-family: var(--font-comic);
-  font-size: 0.72rem;
-  text-align: center;
-  letter-spacing: 0.04em;
-  line-height: 1.15;
-}
-
-.sd-boss-lane-pill.is-danger {
-  background: #ff2b4a;
-  color: #ffffff;
-  text-shadow: 1px 1px 0 var(--ink);
-}
-
-.sd-boss-lane-pill.is-safe {
-  background: #22f07e;
-  color: #091d12;
-  font-weight: 900;
-}
-
-.sd-boss-cue-hint {
-  font-family: var(--font-comic);
-  font-size: 0.72rem;
-  letter-spacing: 0.05em;
-  color: #ffe24a;
-  text-shadow: 1.5px 1.5px 0 var(--ink);
-}
 
 @keyframes sdBossCuePulse {
   from {
