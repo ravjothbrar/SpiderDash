@@ -1367,8 +1367,11 @@ export class PhysicsController {
       this.prevObstacleZ.set(obs.id, obs.z);
 
       const obsX = getObstacleCenterX(obs);
-      const halfW = getObstacleHalfWidth(obs);
-      const halfD = Math.max(0.08, obs.depth * 0.5);
+      const rawHalfW = getObstacleHalfWidth(obs);
+      const halfW = obs.requiresSlide ? Math.max(0.2, rawHalfW - 0.08) : rawHalfW;
+      const halfD = obs.requiresSlide
+        ? Math.max(0.04, obs.depth * 0.35)
+        : Math.max(0.08, obs.depth * 0.5);
       const obsMinX = obsX - halfW;
       const obsMaxX = obsX + halfW;
       const obsMinY = obs.y;
@@ -1383,10 +1386,20 @@ export class PhysicsController {
       const kickableTarget =
         Boolean(obs.isSlideKickable) || obs.kind === 'block_full' || obs.kind === 'turret_red';
       // Tight physical contact depths: only collide when physically reaching the bar or enemy.
-      const frontHalfDepth =
-        obs.requiresSlide || obs.requiresJump ? 0.07 : kickableTarget ? 0.12 : 0.24;
-      const backHalfDepth =
-        obs.requiresSlide || obs.requiresJump ? 0.14 : kickableTarget ? 0.2 : PLAYER_HALF_DEPTH;
+      const frontHalfDepth = obs.requiresSlide
+        ? -0.02
+        : obs.requiresJump
+          ? 0.05
+          : kickableTarget
+            ? 0.12
+            : 0.24;
+      const backHalfDepth = obs.requiresSlide
+        ? 0.06
+        : obs.requiresJump
+          ? 0.14
+          : kickableTarget
+            ? 0.2
+            : PLAYER_HALF_DEPTH;
       const overlapZ =
         s.distance + frontHalfDepth >= sweptMinZ &&
         s.prevDistance - backHalfDepth <= sweptMaxZ;

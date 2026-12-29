@@ -320,6 +320,7 @@ export class GameLoop {
   private rooftopSegmentsSinceTunnel = 0;
   private inRooftopStretch = false;
   private rowCounter = 0;
+  private lastJumpObstacleZ = -999;
 
   // Milestone & mode-entry banners.
   private nextMilestoneDistance = 500;
@@ -2520,6 +2521,7 @@ export class GameLoop {
     this.generatedEndZ = 0;
     this.currentElevation = 0;
     this.rowCounter = 0;
+    this.lastJumpObstacleZ = -999;
     this.activePortalDistance = undefined;
     this.rooftopStretchCount = 1;
     this.rooftopSegmentsSinceTunnel = 1;
@@ -2853,6 +2855,12 @@ export class GameLoop {
     return this.currentIssue.obstacleDensity + 0.12 * progress;
   }
 
+  private getMinJumpSpacing(z: number): number {
+    const speedAtZ = this.computeTargetSpeed(z);
+    // 0.626s jump airtime + ~0.23s touchdown & re-jump margin -> physically landable at every speed.
+    return Math.max(13.0, speedAtZ * 0.86);
+  }
+
   private populateNarrowCatwalkSegment(seg: TrackSegment): void {
     const activeLane: LaneIndex = seg.openLanes?.[0] ?? 0;
     const density = this.getEffectiveDensity(seg.startZ);
@@ -2871,11 +2879,12 @@ export class GameLoop {
     for (let z = seg.startZ + 11; z < seg.endZ - 8; z += rowSpacing) {
       const surfaceY = this.segmentYAt(seg, z);
       const r = this.rng();
+      const canJump = z - this.lastJumpObstacleZ >= this.getMinJumpSpacing(z);
       let kind: ObstacleKind;
       if (lastRequiredAction === 'slide') {
-        kind = r < 0.72 ? 'barrier_low' : 'block_full';
+        kind = canJump && r < 0.72 ? 'barrier_low' : 'block_full';
       } else if (r < 0.55) {
-        kind = 'barrier_low';
+        kind = canJump ? 'barrier_low' : r < 0.3 ? 'block_full' : this.rng() < 0.5 ? 'barrier_high' : 'laser_beam';
       } else if (r < 0.80) {
         kind = this.rng() < 0.5 ? 'barrier_high' : 'laser_beam';
       } else {
@@ -2886,9 +2895,12 @@ export class GameLoop {
         kind === 'barrier_high' || kind === 'laser_beam' ? 'slide' : kind === 'barrier_low' ? 'jump' : 'lane';
 
       if (kind === 'barrier_low') {
+        this.lastJumpObstacleZ = z;
         this.pickups.push(this.createPickup('vial', activeLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
         this.pickups.push(this.createPickup('vial', activeLane, z, surfaceY + 2.45, seg.id, 1));
         this.pickups.push(this.createPickup('vial', activeLane, z + 2.2, surfaceY + 1.65, seg.id, 1));
+        // Give extra landing room on 1-lane rails at higher run speeds.
+        z += Math.max(0, this.computeTargetSpeed(z) * 0.72 - rowSpacing);
       } else if (kind === 'barrier_high' || kind === 'laser_beam') {
         for (let v = 0; v < 3; v++) {
           this.pickups.push(this.createPickup('vial', activeLane, z - 2.4 + v * 2.4, surfaceY + 0.55, seg.id, 1));
@@ -2927,6 +2939,7 @@ export class GameLoop {
         this.rowCounter += 1;
         const surfaceY = this.segmentYAt(seg, z);
         const roll = this.rng();
+        const canJump = z - this.lastJumpObstacleZ >= this.getMinJumpSpacing(z);
 
         if (roll < 0.26) {
           this.spawnTrooperSquad(z, surfaceY, seg.id, this.rng() < 0.55 ? 3 : 2);
@@ -2939,7 +2952,7 @@ export class GameLoop {
         }
 
         // Jump-over barrier row (30%) or substitute when previous row required a slide!
-        if (roll < 0.56 || lastRequiredAction === 'slide') {
+        if (canJump && (roll < 0.56 || lastRequiredAction === 'slide')) {
           const lanes: LaneIndex[] =
             this.rng() < 0.45
               ? [-1, 0, 1]
@@ -2948,6 +2961,7 @@ export class GameLoop {
           for (const lane of uniqueLanes) {
             this.obstacles.push(this.createObstacle('barrier_low', lane, z, surfaceY, seg.id));
           }
+          this.lastJumpObstacleZ = z;
           const vialLane = uniqueLanes[0];
           this.pickups.push(this.createPickup('vial', vialLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
           this.pickups.push(this.createPickup('vial', vialLane, z, surfaceY + 2.45, seg.id, 1));
@@ -2957,7 +2971,7 @@ export class GameLoop {
         }
 
         // Slide-under beam row (24% max, never back-to-back).
-        if (roll < 0.80) {
+        if (roll < 0.80 && lastRequiredAction !== 'slide') {
           const beamKind: ObstacleKind = this.rng() < 0.5 ? 'barrier_high' : 'laser_beam';
           const lanes: LaneIndex[] =
             this.rng() < 0.55
@@ -3034,21 +3048,26 @@ export class GameLoop {
       }
     }
 
-    // 2. Iconic obstacle rows before any gap.
+    // 2. Iconic obstacle rows before any gap (scaled runway clearance ahead of gaps).
     const segDensity = this.getEffectiveDensity(seg.startZ);
     const rowSpacing = Math.max(9.4, 16.8 - segDensity * 5.2);
     const startOffset = seg.environmentStyle === 'elevated_overpass' ? 20 : 9;
-    const rowLimitZ = Math.min(seg.endZ - 8, gapStartZ - 5);
+    const gapClearance = Math.max(7.5, this.computeTargetSpeed(seg.startZ) * 0.36);
+    const rowLimitZ = Math.min(seg.endZ - 8, gapStartZ - gapClearance);
     const puInterval = segDensity >= 1.1 ? 5 : 4;
     for (let z = seg.startZ + startOffset; z < rowLimitZ; z += rowSpacing) {
       this.rowCounter += 1;
       const density = this.getEffectiveDensity(z);
       const surfaceY = this.segmentYAt(seg, z);
       const roll = this.rng();
+      const minJumpGap = this.getMinJumpSpacing(z);
+      const canJump =
+        z - this.lastJumpObstacleZ >= minJumpGap &&
+        (!seg.hasGap || gapStartZ - z >= minJumpGap * 0.9);
 
       // Action-Gate 3-lane puzzle: 2 full-lane blockers + 1 jumpable/slideable gate in the 3rd lane.
       const actionGateChance = clamp(0.14 + (density - 0.8) * 0.28, 0.12, 0.34);
-      if (seg.index > 0 && roll < actionGateChance) {
+      if (seg.index > 0 && roll < actionGateChance && (canJump || lastRequiredAction !== 'slide')) {
         const gateLane = pickRandom(this.rng, [-1, 0, 1] as const);
         const solidLanes = ([-1, 0, 1] as const).filter((l) => l !== gateLane);
         for (const lane of solidLanes) {
@@ -3056,7 +3075,7 @@ export class GameLoop {
           this.obstacles.push(this.createObstacle(solidKind, lane, z, surfaceY, seg.id));
         }
         const gateKind: ObstacleKind =
-          lastRequiredAction === 'slide' || this.rng() < 0.62
+          canJump && (lastRequiredAction === 'slide' || this.rng() < 0.62)
             ? 'barrier_low'
             : this.rng() < 0.55
               ? 'barrier_high'
@@ -3065,6 +3084,7 @@ export class GameLoop {
         lastRequiredAction = gateKind === 'barrier_low' ? 'jump' : 'slide';
 
         if (gateKind === 'barrier_low') {
+          this.lastJumpObstacleZ = z;
           this.pickups.push(this.createPickup('vial', gateLane, z - 2.2, surfaceY + 1.65, seg.id, 1));
           this.pickups.push(this.createPickup('vial', gateLane, z, surfaceY + 2.45, seg.id, 1));
           this.pickups.push(this.createPickup('vial', gateLane, z + 2.2, surfaceY + 1.65, seg.id, 1));
@@ -3118,12 +3138,20 @@ export class GameLoop {
         } else if (obsRoll < this.currentIssue.beamChance + this.currentIssue.droneChance + this.currentIssue.turretChance) {
           const fullRoll = this.rng();
           kind = fullRoll < 0.4 ? 'ac_unit' : fullRoll < 0.72 ? 'turret_blue' : 'turret_red';
+        } else if (canJump && (lastRequiredAction === 'slide' || this.rng() < 0.65)) {
+          kind = 'barrier_low';
+        } else if (lastRequiredAction !== 'slide') {
+          kind = 'barrier_high';
         } else {
-          kind = lastRequiredAction === 'slide' || this.rng() < 0.65 ? 'barrier_low' : 'barrier_high';
+          const fullRoll = this.rng();
+          kind = fullRoll < 0.45 ? 'ac_unit' : fullRoll < 0.78 ? 'turret_blue' : 'block_full';
         }
         if (kind === 'laser_beam' || kind === 'barrier_high') rowHadSlide = true;
         if (kind === 'barrier_low') rowHadJump = true;
         this.obstacles.push(this.createObstacle(kind, lane, z, surfaceY, seg.id));
+      }
+      if (rowHadJump) {
+        this.lastJumpObstacleZ = z;
       }
       lastRequiredAction = rowHadSlide ? 'slide' : rowHadJump ? 'jump' : 'lane';
 
@@ -3132,10 +3160,15 @@ export class GameLoop {
         this.pickups.push(this.createPickup('vial', freeLane, z - 2 + v * 2.6, surfaceY + 1.05, seg.id, 1));
       }
 
-      // Staggered S-curve weave follow-up in the previous freeLane when clearance allows.
+      // Staggered S-curve weave follow-up in the previous freeLane when clearance allows (never mid-landing!).
       const weaveChance = clamp((density - 0.85) * 0.65, 0, 0.38);
       const weaveZ = z + rowSpacing * 0.5;
+      const weaveMinJumpGap = this.getMinJumpSpacing(weaveZ);
+      const weaveCanJump =
+        weaveZ - this.lastJumpObstacleZ >= weaveMinJumpGap &&
+        (!seg.hasGap || gapStartZ - weaveZ >= weaveMinJumpGap * 0.9);
       if (
+        lastRequiredAction !== 'jump' &&
         useTwo &&
         density >= 0.9 &&
         rowSpacing >= 9.4 &&
@@ -3143,9 +3176,20 @@ export class GameLoop {
         this.rng() < weaveChance
       ) {
         const weaveKind: ObstacleKind =
-          lastRequiredAction === 'slide' || this.rng() < 0.65 ? 'barrier_low' : 'barrier_high';
+          weaveCanJump && (lastRequiredAction === 'slide' || this.rng() < 0.65)
+            ? 'barrier_low'
+            : lastRequiredAction !== 'slide'
+              ? 'barrier_high'
+              : 'ac_unit';
         this.obstacles.push(this.createObstacle(weaveKind, freeLane, weaveZ, this.segmentYAt(seg, weaveZ), seg.id));
-        lastRequiredAction = weaveKind === 'barrier_low' ? 'jump' : 'slide';
+        if (weaveKind === 'barrier_low') {
+          this.lastJumpObstacleZ = weaveZ;
+          lastRequiredAction = 'jump';
+        } else if (weaveKind === 'barrier_high') {
+          lastRequiredAction = 'slide';
+        } else {
+          lastRequiredAction = 'lane';
+        }
       }
 
       // Balanced power-up, Purple ISO-Vial, or ISO-8 spawn scaled with difficulty.
@@ -3159,6 +3203,11 @@ export class GameLoop {
           this.spawnPowerUpAt(freeLane, z + 6, surfaceY + 1.25, seg.id);
         }
       }
+    }
+
+    // Treat every rooftop gap jump as a jump obstacle so landing gets full spacing before the next hurdle.
+    if (seg.hasGap && gapStartZ < seg.endZ) {
+      this.lastJumpObstacleZ = Math.max(this.lastJumpObstacleZ, gapStartZ);
     }
 
     // Add a short landing vial cluster right after gaps!
@@ -3316,7 +3365,7 @@ export class GameLoop {
         y = baseY + 1.12;
         height = 0.95;
         width = 1.82;
-        depth = 0.2;
+        depth = 0.12;
         destructible = true;
         requiresSlide = true;
         requiresAttack = false;
@@ -3366,7 +3415,7 @@ export class GameLoop {
         y = baseY + 1.16;
         height = 1.25;
         width = 1.9;
-        depth = 0.18;
+        depth = 0.12;
         requiresSlide = true;
         break;
       case 'vent_steam':

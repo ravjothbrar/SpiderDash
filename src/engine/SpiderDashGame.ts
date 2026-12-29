@@ -594,7 +594,8 @@ export class SpiderDashGame implements GameHostAdapter {
     shieldActive: boolean,
   ): void {
     const bossPos = this.bossController.getWorldPosition();
-    const bossScenePos = { x: bossPos.x, y: bossPos.y + 1.0, z: -bossPos.z };
+    const bossDeckY = this.gameLoop.getPhysicsState().lastGroundY;
+    const bossScenePos = { x: bossPos.x, y: bossDeckY + bossPos.y + 1.0, z: -bossPos.z };
 
     for (let i = 0; i < events.length; i++) {
       const evt = events[i];
@@ -1018,7 +1019,7 @@ export class SpiderDashGame implements GameHostAdapter {
     ) {
       const bp = this.bossController.getWorldPosition();
       worldX = bp.x * 0.65;
-      worldY = bp.y + 1.35;
+      worldY = phys.lastGroundY + bp.y + 1.35;
       worldZ = -Math.min(bp.z, this.lastHudSnapshot.screen === 'boss_flurry' ? 3.8 : 16);
     }
 
@@ -1104,7 +1105,7 @@ export class SpiderDashGame implements GameHostAdapter {
       this.entities.sync([], [], this.elapsedSec, 2.6, -1, 0, false);
       this.entities.syncBossTelegraph(null, 0, 0, 2.6, -1, this.elapsedSec);
     } else {
-      this.buildCombinedObstacles(world.obstacles, world.distance);
+      this.buildCombinedObstacles(world.obstacles, world.distance, phys.lastGroundY);
       this.entities.sync(
         this.mappedBossObstacles,
         world.pickups,
@@ -1259,7 +1260,7 @@ export class SpiderDashGame implements GameHostAdapter {
             : { x: 0, y: 2.2, z: hud.boss.distanceFromPlayer || 16 };
           const visualZ =
             hud.screen === 'boss_flurry' ? Math.min(bp.z, 3.8) : Math.max(3.2, bp.z);
-          bossScenePos = { x: bp.x, y: bp.y, z: -visualZ };
+          bossScenePos = { x: bp.x, y: phys.lastGroundY + bp.y, z: -visualZ };
 
           const bossBank = clamp((bp.x - this.bossLastLaneX) * -1.4, -0.32, 0.32);
           this.bossLastLaneX = this.bossLastLaneX + (bp.x - this.bossLastLaneX) * Math.min(1, dt * 8);
@@ -1444,6 +1445,7 @@ export class SpiderDashGame implements GameHostAdapter {
   private buildCombinedObstacles(
     worldObstacles: readonly ObstacleEntity[],
     playerDistance: number,
+    deckY = 0,
   ): void {
     this.mappedBossObstacles.length = 0;
     for (let i = 0; i < worldObstacles.length; i++) {
@@ -1464,7 +1466,7 @@ export class SpiderDashGame implements GameHostAdapter {
         lane: p.lane,
         widthLanes: p.lane === 'all' ? 3 : 1,
         z: playerDistance + p.z,
-        y: p.y,
+        y: deckY + p.y,
         width: p.width,
         height: p.height,
         depth: p.depth,

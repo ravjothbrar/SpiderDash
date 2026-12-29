@@ -791,4 +791,43 @@ describe('GameLoop', () => {
     expect(sawWallHazard).toBe(true);
     loop.destroy();
   });
+
+  it('spaces consecutive barrier_low jump rows according to run speed in high-speed Unlimited Mode', () => {
+    const loop = new GameLoop({
+      save: unlockAllSandbox(createDefaultSave(), true),
+      persistSave: false,
+      installDebugHooks: false,
+      seed: 123,
+    });
+    loop.startUnlimited('brooklyn_sunset', 123);
+    const dbg = loop.getDebugHooks();
+    dbg.setInvulnerable(true);
+
+    const jumpZs = new Set<number>();
+    for (let z = 1600; z <= 2600; z += 40) {
+      dbg.setDistance(z);
+      loop.step(0.05);
+      if (loop.getHudSnapshot().boss) {
+        dbg.damageBoss(9999);
+        continue;
+      }
+      const world = dbg.getWorld();
+      for (const obs of world.obstacles) {
+        if (obs.kind === 'barrier_low' && obs.z >= 1600 && obs.z <= 2600) {
+          jumpZs.add(Number(obs.z.toFixed(2)));
+        }
+      }
+    }
+
+    const sorted = Array.from(jumpZs).sort((a, b) => a - b);
+    expect(sorted.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < sorted.length; i++) {
+      const gap = sorted[i] - sorted[i - 1];
+      // Same-row barriers share Z (gap ~ 0); distinct jump rows must be spaced >= 18m at high speed.
+      if (gap > 0.5) {
+        expect(gap).toBeGreaterThanOrEqual(18);
+      }
+    }
+    loop.destroy();
+  });
 });

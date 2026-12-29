@@ -898,4 +898,42 @@ describe('PhysicsController', () => {
     expect(punchPhys.getState().activeClip).toBe('attack');
     expect(punchPhys.getState().vy).toBeLessThanOrEqual(6.5);
   });
+
+  it('tightens barrier_high slide-under contact so 0.15m ahead stays safe, center hits standing, and slide clears cleanly', () => {
+    const seg = makeSegment({ id: 29, startZ: 0, length: 100, endZ: 100 });
+    const bar = makeObstacle({
+      id: 290,
+      kind: 'barrier_high',
+      lane: 0,
+      y: 1.12,
+      z: 10.0,
+      width: 1.82,
+      height: 0.95,
+      depth: 0.12,
+      requiresSlide: true,
+    });
+
+    // 0.15m ahead of center (bar front is at 10.0 - 0.12*0.35 = 9.958, player + (-0.02) = 9.83 < 9.958) -> safe!
+    const aheadPhys = new PhysicsController();
+    aheadPhys.setPosition(9.85, 0, 0);
+    const aheadEvts = aheadPhys.step(stepInput({ segments: [seg], obstacles: [bar], targetSpeed: 0, dt: 0 }));
+    expect(aheadEvts.some((e) => e.type === 'ko')).toBe(false);
+    expect(aheadPhys.getState().isKo).toBe(false);
+
+    // Standing directly at bar center -> KO!
+    const hitPhys = new PhysicsController();
+    hitPhys.setPosition(10.0, 0, 0);
+    const hitEvts = hitPhys.step(stepInput({ segments: [seg], obstacles: [bar], targetSpeed: 0, dt: 0 }));
+    expect(hitEvts.some((e) => e.type === 'ko')).toBe(true);
+    expect(hitPhys.getState().isKo).toBe(true);
+
+    // Sliding directly through bar center -> clears cleanly with zero KO!
+    const slidePhys = new PhysicsController();
+    slidePhys.setPosition(10.0, 0, 0);
+    const slideEvts = slidePhys.step(
+      stepInput({ slide: true, segments: [seg], obstacles: [bar], targetSpeed: 0, dt: 0 }),
+    );
+    expect(slideEvts.some((e) => e.type === 'ko')).toBe(false);
+    expect(slidePhys.getState().isKo).toBe(false);
+  });
 });

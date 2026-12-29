@@ -1341,7 +1341,15 @@ export class ObstaclesAndPickups {
       const entry = this.acquireObstacle(obs.kind);
       entry.entityId = obs.id;
       const x = obs.lane === 'all' ? 0 : obs.lane * laneWidth;
-      entry.group.position.set(x, obs.y, (obs.z - originZ) * zSign);
+      let visualY = obs.y;
+      if (!obs.isProjectile && obs.kind === 'barrier_high') {
+        visualY = obs.y - 1.12;
+      } else if (!obs.isProjectile && (obs.kind === 'laser_beam' || obs.kind === 'billboard')) {
+        visualY = obs.y - 1.16;
+      } else if (obs.isProjectile && obs.kind === 'laser_beam') {
+        visualY = obs.y - 1.35;
+      }
+      entry.group.position.set(x, visualY, (obs.z - originZ) * zSign);
 
       // Dynamic elastic pop-up for approaching grounded rooftop/tunnel obstacles (34m..54m ahead).
       let popY = 1;
