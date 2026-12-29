@@ -2475,7 +2475,7 @@ export class CityBuilder {
 
     const halfRoad = roadW * 0.5;
     const leafW = halfRoad + 0.65; // 4.85 m when roadW=8.4
-    const doorH = 7.35; // 7.35 m clear opening height under header beam
+    const doorH = 8.2; // 8.2 m clear opening height under header beam
     const closedX = leafW * 0.5;
     const openOffset = halfRoad + 0.72; // clear opening = 2 * 4.92 = 9.84 m wide!
 
@@ -2567,8 +2567,8 @@ export class CityBuilder {
     const centerZ = wZ(seg.startZ + seg.length * 0.5);
     const halfRoad = roadW * 0.5;
     const wallInnerX = halfRoad + 1.35; // 5.55 m from center (11.1 m wide corridor)
-    const wallH = 5.4;
-    const archRise = 2.8; // inner ceiling apex = 5.4 + 2.8 = 8.2 m above deckY!
+    const wallH = 6.4;
+    const archRise = 2.8; // inner ceiling apex = 6.4 + 2.8 = 9.2 m above deckY!
 
     // Solid left & right laboratory bulkhead walls.
     const wallGeo = new THREE.BoxGeometry(0.55, wallH, seg.length);

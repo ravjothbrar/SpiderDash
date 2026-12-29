@@ -753,8 +753,8 @@ export class RendererManager {
     const pz = input.playerPos.z;
     const t = input.elapsedSec ?? 0;
 
-    // Adaptive base FOV: 56° desktop landscape -> 68° mobile portrait with gentler speed warp.
-    let targetFov = THREE.MathUtils.lerp(56, 68, portrait) + speedRatio * 3.5;
+    // Adaptive base FOV: 54° desktop landscape -> 68° mobile portrait with minimal speed warp.
+    let targetFov = THREE.MathUtils.lerp(54, 68, portrait) + speedRatio * 1.5;
     let targetRoll = 0;
     let smoothPosRate = 8.5;
     let smoothLookRate = 11.0;
@@ -798,19 +798,20 @@ export class RendererManager {
         break;
       }
       case 'wall_crawl': {
-        const backDist = THREE.MathUtils.lerp(4.8, 6.2, portrait);
+        const backDist = THREE.MathUtils.lerp(7.4, 9.4, portrait);
+        const heightOff = THREE.MathUtils.lerp(5.2, 6.2, portrait);
         this.desiredCamPos.set(
-          px * 0.72,
-          py + 3.9 + portrait * 0.4,
+          px * 0.68,
+          py + heightOff,
           pz - fSign * backDist,
         );
         this.desiredLookAt.set(
-          px * 0.55,
-          py + 0.35,
-          pz + fSign * 11.5,
+          px * 0.48,
+          py + 0.55,
+          pz + fSign * 14.5,
         );
-        targetFov = THREE.MathUtils.lerp(68, 78, portrait) + speedRatio * 3.0;
-        targetRoll = -laneNorm * 0.045;
+        targetFov = THREE.MathUtils.lerp(58, 70, portrait) + speedRatio * 1.5;
+        targetRoll = -laneNorm * 0.032;
         smoothPosRate = 7.5;
         smoothLookRate = 9.0;
         break;
@@ -887,23 +888,26 @@ export class RendererManager {
       }
       case 'rooftop':
       default: {
-        // Subway Surfers-style elevated forward-looking POV: higher vantage + far lookAt
-        // keeps the incoming track stretching high up the screen for easy anticipation at speed.
-        const backDist = THREE.MathUtils.lerp(8.4, 10.2, portrait);
-        const heightOff = THREE.MathUtils.lerp(5.1, 6.2, portrait);
+        // Subway Surfers-style elevated forward-looking POV: anchor to groundY so jumps
+        // only lift the camera gently (0.30 * airH) instead of double-counting py + airH!
+        const groundY = py - airH;
+        const backDist = THREE.MathUtils.lerp(8.1, 10.4, portrait);
+        const heightOff = THREE.MathUtils.lerp(5.75, 6.65, portrait);
+        const lookOffY = THREE.MathUtils.lerp(0.65, 0.55, portrait);
+        const lookForwardZ = 14.5;
         this.desiredCamPos.set(
-          px * 0.68,
-          py + heightOff + airH * 0.28,
+          px * 0.65,
+          groundY + heightOff + airH * 0.30,
           pz - fSign * backDist,
         );
         this.desiredLookAt.set(
-          px * 0.45,
-          py + THREE.MathUtils.lerp(0.9, 0.85, portrait) + airH * 0.14,
-          pz + fSign * THREE.MathUtils.lerp(18.0, 16.5, portrait),
+          px * 0.42,
+          groundY + lookOffY + airH * 0.14,
+          pz + fSign * lookForwardZ,
         );
-        targetRoll = -laneNorm * 0.032;
-        smoothPosRate = 9.5;
-        smoothLookRate = 12.0;
+        targetRoll = -laneNorm * 0.024;
+        smoothPosRate = 10.0;
+        smoothLookRate = 12.5;
         break;
       }
     }

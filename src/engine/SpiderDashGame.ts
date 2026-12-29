@@ -112,7 +112,6 @@ export class SpiderDashGame implements GameHostAdapter {
   private prevAirborne = false;
   private slideSparkAccum = 0.08;
   private gliderSparkAccum = 0.06;
-  private tunnelCamBlend = 0;
   private pendingSnapCamera = false;
   private prevHeroLoaded = false;
   private prevOverdriveRemaining = 0;
@@ -252,7 +251,7 @@ export class SpiderDashGame implements GameHostAdapter {
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
     this.gliderSparkAccum = 0.06;
-    this.tunnelCamBlend = 0;
+    this.pendingSnapCamera = true;
     this.prevOverdriveRemaining = 0;
     this.clearBossInstance();
 
@@ -274,7 +273,7 @@ export class SpiderDashGame implements GameHostAdapter {
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
     this.gliderSparkAccum = 0.06;
-    this.tunnelCamBlend = 0;
+    this.pendingSnapCamera = true;
     this.prevOverdriveRemaining = 0;
     this.clearBossInstance();
 
@@ -296,7 +295,7 @@ export class SpiderDashGame implements GameHostAdapter {
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
     this.gliderSparkAccum = 0.06;
-    this.tunnelCamBlend = 0;
+    this.pendingSnapCamera = true;
     this.prevOverdriveRemaining = 0;
     this.clearBossInstance();
 
@@ -318,7 +317,7 @@ export class SpiderDashGame implements GameHostAdapter {
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
     this.gliderSparkAccum = 0.06;
-    this.tunnelCamBlend = 0;
+    this.pendingSnapCamera = true;
     this.prevOverdriveRemaining = 0;
     this.clearBossInstance();
 
@@ -353,7 +352,6 @@ export class SpiderDashGame implements GameHostAdapter {
     this.prevAirborne = false;
     this.slideSparkAccum = 0.08;
     this.gliderSparkAccum = 0.06;
-    this.tunnelCamBlend = 0;
     this.prevOverdriveRemaining = 0;
     this.menuView = 'menu';
     this.titleYaw = 0;
@@ -1391,24 +1389,6 @@ export class SpiderDashGame implements GameHostAdapter {
       elapsedSec: this.elapsedSec,
       snap: snapCamera,
     });
-    const activeSeg = !onMenu
-      ? world.segments.find((s) => world.distance >= s.startZ && world.distance < s.endZ)
-      : undefined;
-    // Gently lower chase camera ONLY for enclosed indoor_tunnel segments (never catwalks or overpasses).
-    const inTunnel = Boolean(
-      activeSeg &&
-        activeSeg.mode === 'rooftop' &&
-        activeSeg.environmentStyle === 'indoor_tunnel' &&
-        camMode === 'rooftop',
-    );
-    const targetTunnelBlend = inTunnel ? 1 : 0;
-    this.tunnelCamBlend = snapCamera || onMenu
-      ? targetTunnelBlend
-      : this.tunnelCamBlend + (targetTunnelBlend - this.tunnelCamBlend) * Math.min(1, dt * 4.5);
-    if (this.tunnelCamBlend > 0.001) {
-      this.renderer.camera.position.y -= this.tunnelCamBlend * 0.72;
-      this.renderer.camera.rotateX(this.tunnelCamBlend * 0.045);
-    }
   }
 
   private getTetherColor(style: string, fallbackHex: string): string {
