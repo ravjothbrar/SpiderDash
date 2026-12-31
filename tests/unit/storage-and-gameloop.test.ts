@@ -297,7 +297,12 @@ describe('GameLoop', () => {
         dbg.setDistance(d);
         loop.step(0.02);
         if (dbg.getWorld().mode === 'rooftop') {
-          return;
+          for (let land = 0; land < 45 && loop.getPhysicsState().isAirborne; land++) {
+            loop.step(0.02);
+          }
+          if (dbg.getWorld().mode === 'rooftop' && !loop.getPhysicsState().isAirborne) {
+            return;
+          }
         }
         d += 65;
       }
@@ -1016,5 +1021,172 @@ describe('GameLoop', () => {
     }
 
     loop.destroy();
+  });
+
+  it('prevents web_swing drone/ring overlap and keeps landing segments clear of narrow_catwalk across Story & Unlimited', () => {
+    const checkSegmentsAndSwings = (loop: GameLoop, maxDist: number, label: string) => {
+      const dbg = loop.getDebugHooks();
+      dbg.setInvulnerable(true);
+      const seenSegs = new Map<number, ReturnType<typeof dbg.getWorld>['segments'][number]>();
+      const seenObs = new Map<number, ReturnType<typeof dbg.getWorld>['obstacles'][number]>();
+      const seenPks = new Map<number, ReturnType<typeof dbg.getWorld>['pickups'][number]>();
+
+      for (let d = 0; d <= maxDist; d += 120) {
+        dbg.setDistance(d);
+        const w = dbg.getWorld();
+        for (const s of w.segments) seenSegs.set(s.id, s);
+        for (const o of w.obstacles) seenObs.set(o.id, o);
+        for (const p of w.pickups) seenPks.set(p.id, p);
+      }
+
+      const segs = Array.from(seenSegs.values()).sort((a, b) => a.startZ - b.startZ);
+      for (let i = 1; i < segs.length; i++) {
+        const prev = segs[i - 1];
+        const curr = segs[i];
+        if (prev.mode !== 'rooftop' && curr.mode === 'rooftop') {
+          expect(
+            curr.environmentStyle,
+            `${label} spawned narrow_catwalk directly after ${prev.mode}`,
+          ).not.toBe('narrow_catwalk');
+        }
+        if (prev.mode === 'rooftop' && prev.hasGap && curr.mode === 'rooftop') {
+          expect(
+            curr.environmentStyle,
+            `${label} spawned narrow_catwalk directly after gap`,
+          ).not.toBe('narrow_catwalk');
+        }
+      }
+
+      const rings = Array.from(seenPks.values()).filter((p) => p.kind === 'golden_ring');
+      const drones = Array.from(seenObs.values()).filter((o) => o.kind === 'drone_hover');
+      for (const drone of drones) {
+        const seg = seenSegs.get(drone.segmentId ?? -1);
+        if (!seg || seg.mode !== 'web_swing') continue;
+        for (const ring of rings) {
+          if (ring.segmentId === drone.segmentId && ring.lane === drone.lane) {
+            expect(
+              Math.abs(drone.z - ring.z),
+              `${label} drone@${drone.z} overlaps golden_ring@${ring.z} in lane ${drone.lane}`,
+            ).toBeGreaterThanOrEqual(5.5);
+          }
+        }
+      }
+    };
+
+    for (const issue of ISSUES) {
+      const loop = new GameLoop({
+        save: unlockAllSandbox(createDefaultSave(), true),
+        persistSave: false,
+        installDebugHooks: false,
+        seed: 200 + issue.number,
+      });
+      loop.startStoryIssue(issue.number);
+      checkSegmentsAndSwings(loop, issue.targetDistance + 120, `Story#${issue.number}`);
+      loop.destroy();
+    }
+
+    for (const seed of [101, 202, 303]) {
+      const loop = new GameLoop({
+        save: createDefaultSave(),
+        persistSave: false,
+        installDebugHooks: false,
+        seed,
+      });
+      loop.startUnlimited(undefined, seed);
+      checkSegmentsAndSwings(loop, 3600, `Unlimited#${seed}`);
+      loop.destroy();
+    }
+  });
+
+  it('spawns Story #6/#8 bosses grounded, clears boss arena obstacles/pickups cleanly, fixes Miles Venom Buffer, and recovers HP after stumble', () => {
+    // 1) Story #6 and #8 boss spawn waits until grounded (!isAirborne).
+    for (const issueNum of [6, 8]) {
+      const loop = new GameLoop({
+        save: unlockAllSandbox(createDefaultSave(), true),
+        persistSave: false,
+        installDebugHooks: false,
+      });
+      loop.startStoryIssue(issueNum);
+      const dbg = loop.getDebugHooks();
+      dbg.setInvulnerable(true);
+      let sawBossIntro = false;
+      for (let t = 0; t < 60 * 140; t++) {
+        const p = loop.getPhysicsState();
+        loop.getInputManager().setSimulatedHold(p.runMode === 'web_swing' && p.y < 5.5);
+        loop.step(1 / 60);
+        if (loop.getHudSnapshot().screen === 'boss_intro') {
+          sawBossIntro = true;
+          expect(loop.getPhysicsState().runMode).toBe('rooftop');
+          expect(loop.getPhysicsState().isAirborne).toBe(false);
+          const world = dbg.getWorld();
+          const obsAhead = world.obstacles.filter(
+            (o) => !o.isProjectile && o.z >= world.distance - 0.5 && o.z <= world.distance + 5,
+          );
+          expect(obsAhead).toHaveLength(0);
+          for (const pk of world.pickups) {
+            if (!pk.collected && pk.z >= world.distance) {
+              const seg = world.segments.find((s) => pk.z >= s.startZ && pk.z < s.endZ);
+              if (seg) {
+                expect(Math.abs(pk.y - (seg.deckY + 1.1))).toBeLessThanOrEqual(0.5);
+              }
+            }
+          }
+          break;
+        }
+      }
+      expect(sawBossIntro, `Issue #${issueNum} never spawned boss`).toBe(true);
+      loop.destroy();
+    }
+
+    // 2) Miles Morales Venom Buffer clears stumbleTimer so a second side-clip does not insta-KO.
+    const milesLoop = new GameLoop({
+      save: createDefaultSave(),
+      persistSave: false,
+      installDebugHooks: false,
+    });
+    milesLoop.startStoryIssue(1);
+    const mdbg = milesLoop.getDebugHooks();
+    mdbg.spawnObstacle('ac_unit', 1, 5.0);
+    for (let i = 0; i < 60; i++) {
+      const p = milesLoop.getPhysicsState();
+      if (p.distance >= 4.2 && p.targetLane === 0) mdbg.sendInput('right');
+      milesLoop.step(1 / 60);
+      if (p.internalInvulnTimer > 0) break;
+    }
+    expect(milesLoop.getPhysicsState().stumbleTimer).toBe(0);
+    expect(milesLoop.getHudSnapshot().hp).toBe(2);
+    for (let i = 0; i < 80; i++) milesLoop.step(1 / 60);
+    const midDist = milesLoop.getPhysicsState().distance;
+    mdbg.spawnObstacle('ac_unit', 0, 5.0);
+    for (let i = 0; i < 60; i++) {
+      const p = milesLoop.getPhysicsState();
+      if (p.distance >= midDist + 4.2 && p.targetLane === 1) mdbg.sendInput('left');
+      milesLoop.step(1 / 60);
+    }
+    expect(milesLoop.getHudSnapshot().screen).toBe('playing');
+    expect(milesLoop.getHudSnapshot().hp).toBe(1);
+    milesLoop.destroy();
+
+    // 3) Classic Spider-Man recovers HP from 1 -> 2 once the 3.5s stumble window expires cleanly.
+    const classicSave = setActiveCharacter(createDefaultSave(), 'classic_spiderman');
+    const cLoop = new GameLoop({
+      save: classicSave,
+      persistSave: false,
+      installDebugHooks: false,
+    });
+    cLoop.startStoryIssue(1);
+    const cdbg = cLoop.getDebugHooks();
+    cdbg.spawnObstacle('ac_unit', 1, 5.0);
+    for (let i = 0; i < 60; i++) {
+      const p = cLoop.getPhysicsState();
+      if (p.distance >= 4.2 && p.targetLane === 0) cdbg.sendInput('right');
+      cLoop.step(1 / 60);
+      if (p.stumbleTimer > 0) break;
+    }
+    expect(cLoop.getHudSnapshot().hp).toBe(1);
+    for (let i = 0; i < 240; i++) cLoop.step(1 / 60);
+    expect(cLoop.getPhysicsState().stumbleTimer).toBe(0);
+    expect(cLoop.getHudSnapshot().hp).toBe(2);
+    cLoop.destroy();
   });
 });

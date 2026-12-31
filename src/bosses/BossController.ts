@@ -1582,6 +1582,7 @@ export class BossController {
         continue;
       }
 
+      const prevZ = proj.z;
       proj.z -= proj.speedZ * dt;
 
       // Parabolic arc for thrown/lobbed projectiles.
@@ -1591,7 +1592,7 @@ export class BossController {
         proj.y = targetY + Math.sin(u * Math.PI) * proj.arcHeight;
       }
 
-      if (!proj.resolved && proj.z <= 0.55 && proj.z >= -0.45) {
+      if (!proj.resolved && prevZ >= -0.45 && proj.z <= 0.55) {
         const laneHit = proj.lane === 'all' || proj.lane === playerLane;
         let dodgedByVertical = false;
         if (proj.requiresSlide && playerSliding) {

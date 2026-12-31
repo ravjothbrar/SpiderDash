@@ -357,6 +357,9 @@ export class InputManager {
     if (ctx.screen === 'boss_flurry') {
       return 'flurry_tap';
     }
+    if (ctx.screen === 'boss_intro') {
+      return 'confirm';
+    }
     return 'attack';
   }
 

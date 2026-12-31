@@ -10,6 +10,7 @@ import {
   PLAYER_HEIGHT,
   PhysicsController,
   SHIELD_BREAK_INVULN,
+  SLIDE_DURATION,
   SLIDE_HEIGHT,
   SMASH_BASE_SCORE,
   SMASH_TURRET_SCORE,
@@ -20,6 +21,7 @@ import {
   type PhysicsEvent,
   type PhysicsStepInput,
 } from '../../src/engine/PhysicsController';
+import { CHARACTERS } from '../../src/data/characters';
 import type { ObstacleEntity, PickupEntity, TrackSegment } from '../../src/types/game';
 
 function makeSegment(overrides: Partial<TrackSegment> = {}): TrackSegment {
@@ -1079,5 +1081,161 @@ describe('PhysicsController', () => {
     const frame1Jump = fallPhys.step(stepInput({ jump: true, segments: [fallSeg, roofSeg], targetSpeed: 18 }));
     expect(frame1Jump.some((e) => e.type === 'jump')).toBe(true);
     expect(fallPhys.getState().vy).toBeGreaterThan(12);
+  });
+
+  it('triggers a full jump at a rooftop gap edge even if a trooper sits within punch reach', () => {
+    const gapSeg = makeSegment({
+      id: 36,
+      startZ: 0,
+      length: 60,
+      endZ: 60,
+      mode: 'rooftop',
+      hasGap: true,
+      gapStartOffset: 10,
+      gapLength: 8,
+    });
+    const trooper = makeObstacle({
+      id: 3601,
+      kind: 'block_full',
+      lane: 0,
+      z: 14,
+      y: 0,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const phys = new PhysicsController();
+    phys.setPosition(8.5, 0, 0);
+    const evts = phys.step(
+      stepInput({ jump: true, segments: [gapSeg], obstacles: [trooper], targetSpeed: 18 }),
+    );
+    expect(evts.some((e) => e.type === 'jump')).toBe(true);
+    expect(evts.some((e) => e.type === 'attack')).toBe(false);
+    expect(phys.getState().vy).toBeGreaterThan(12);
+  });
+
+  it('extends slide-kick duration at max reach (6.2m) and low speed (14.5 m/s) so kick smashes without KO', () => {
+    const seg = makeSegment({ id: 37, startZ: 0, length: 120, endZ: 120 });
+    const trooper = makeObstacle({
+      id: 3701,
+      kind: 'block_full',
+      lane: 0,
+      z: 6.2,
+      y: 0,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const phys = new PhysicsController();
+    phys.reset('brooklyn_sunset', 14.5);
+    phys.step(stepInput({ slide: true, segments: [seg], obstacles: [trooper], targetSpeed: 14.5 }));
+    let smashed = false;
+    let ko = false;
+    for (let i = 0; i < 60; i++) {
+      const evts = phys.step(
+        stepInput({ segments: [seg], obstacles: [trooper], targetSpeed: 14.5 }),
+      );
+      if (evts.some((e) => e.type === 'smash')) smashed = true;
+      if (evts.some((e) => e.type === 'ko')) ko = true;
+    }
+    expect(smashed).toBe(true);
+    expect(ko).toBe(false);
+    expect(trooper.destroyed).toBe(true);
+  });
+
+  it('preserves full SLIDE_DURATION when an overhead barrier sits closer than a kickable trooper', () => {
+    const seg = makeSegment({ id: 38, startZ: 0, length: 120, endZ: 120 });
+    const bar = makeObstacle({
+      id: 3801,
+      kind: 'barrier_high',
+      lane: 0,
+      z: 3.0,
+      y: 1.12,
+      width: 1.82,
+      height: 0.95,
+      depth: 0.12,
+      requiresSlide: true,
+    });
+    const trooper = makeObstacle({
+      id: 3802,
+      kind: 'block_full',
+      lane: 0,
+      z: 5.5,
+      y: 0,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const phys = new PhysicsController();
+    phys.step(stepInput({ slide: true, segments: [seg], obstacles: [bar, trooper], targetSpeed: 18 }));
+    expect(phys.getState().slideTimer).toBeCloseTo(SLIDE_DURATION, 3);
+    expect(phys.getState().isAttacking).toBe(true);
+  });
+
+  it('pulls adjacent-lane vials with Pavitr Level 1 passive magnet radius', () => {
+    const seg = makeSegment({ id: 39, startZ: 0, length: 120, endZ: 120 });
+    const sideVial: PickupEntity = {
+      id: 3901,
+      kind: 'vial',
+      lane: 1,
+      z: 2.0,
+      y: 1.0,
+      value: 1,
+      collected: false,
+    };
+    const phys = new PhysicsController();
+    expect(CHARACTERS.indian_spiderman.perk.value).toBeGreaterThan(2.6);
+    let collected = false;
+    for (let i = 0; i < 40; i++) {
+      const evts = phys.step(
+        stepInput({
+          segments: [seg],
+          pickups: [sideVial],
+          targetSpeed: 16,
+          passiveMagnetRadius: CHARACTERS.indian_spiderman.perk.value,
+        }),
+      );
+      if (evts.some((e) => e.type === 'vial_pickup')) {
+        collected = true;
+        break;
+      }
+    }
+    expect(collected).toBe(true);
+    expect(sideVial.collected).toBe(true);
+  });
+
+  it('clears stumble window cleanly via clearStumble()', () => {
+    const seg = makeSegment({ id: 40, startZ: 0, length: 120, endZ: 120 });
+    const ac = makeObstacle({
+      id: 4001,
+      kind: 'ac_unit',
+      lane: 1,
+      z: 5.0,
+      y: 0,
+      width: 1.85,
+      height: 2.65,
+      depth: 0.85,
+    });
+    const phys = new PhysicsController();
+    for (let i = 0; i < 40; i++) {
+      const s = phys.getState();
+      phys.step(
+        stepInput({
+          right: s.distance >= 4.2 && s.targetLane === 0,
+          segments: [seg],
+          obstacles: [ac],
+          targetSpeed: 16,
+        }),
+      );
+      if (phys.getState().stumbleTimer > 0) break;
+    }
+    expect(phys.getState().stumbleTimer).toBeGreaterThan(0);
+    phys.clearStumble();
+    expect(phys.getState().stumbleTimer).toBe(0);
+    expect(phys.getState().stumbleDipTimer).toBe(0);
+    expect(phys.getState().internalInvulnTimer).toBeGreaterThanOrEqual(1.2);
   });
 });

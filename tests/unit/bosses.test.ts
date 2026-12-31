@@ -324,4 +324,22 @@ describe('BossController', () => {
 
     loop.destroy();
   });
+
+  it('uses swept Z collision at low FPS (dt = 0.08s) so boss projectiles never tunnel past the player', () => {
+    const ctrl = new BossController();
+    ctrl.startBoss('spiderman_2099', 1.5, { rngSeed: 42 });
+    ctrl.skipIntro();
+    let hits = 0;
+    let dodged = 0;
+    // Stand still in lane 0 with no jump/slide at ~12.5 FPS; swept check must register hits cleanly.
+    for (let i = 0; i < 160; i++) {
+      const evts = ctrl.update(0.08, 0, false, false, false);
+      for (const e of evts) {
+        if (e.type === 'player_hit') hits += 1;
+        if (e.type === 'projectile_dodged') dodged += 1;
+      }
+    }
+    expect(hits).toBeGreaterThanOrEqual(2);
+    expect(hits).toBeGreaterThan(dodged);
+  });
 });

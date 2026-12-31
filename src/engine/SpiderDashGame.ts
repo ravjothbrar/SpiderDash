@@ -656,6 +656,9 @@ export class SpiderDashGame implements GameHostAdapter {
           this.vfx.emitBurst('portal_warp', bossScenePos, 14, '#b86bff');
           break;
         case 'player_hit':
+          if (playerInvulnerable) {
+            break;
+          }
           if (evt.blockedByShield) {
             if (shieldActive) {
               this.audio.playShieldBreak();
@@ -667,7 +670,7 @@ export class SpiderDashGame implements GameHostAdapter {
               this.renderer?.addShake(0.28, 0.25);
               this.pendingBossHit = { hit: true, reason: evt.label };
             }
-          } else if (!playerInvulnerable) {
+          } else {
             this.audio.playStumble();
             this.vfx.emitBurst('punch_impact', {
               x: this.gameLoop.getPhysicsState().x,

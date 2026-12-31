@@ -425,6 +425,23 @@ export class PhysicsController {
     this.updateActiveClip();
   }
 
+  public clearStumble(): void {
+    this.state.stumbleTimer = 0;
+    this.state.stumbleDipTimer = 0;
+    this.state.internalInvulnTimer = Math.max(this.state.internalInvulnTimer, 1.2);
+    this.updateActiveClip();
+  }
+
+  public groundAt(y: number): void {
+    this.state.y = y;
+    this.state.lastGroundY = y;
+    this.state.vy = 0;
+    this.state.isAirborne = false;
+    this.state.isFlipping = false;
+    this.state.flipTimer = 0;
+    this.updateActiveClip();
+  }
+
   /** Evaluates the rooftop/gap/ramp surface at world forward coordinate `z`. */
   public sampleSurface(z: number, segments: TrackSegment[]): SurfaceSample {
     let segment: TrackSegment | null = null;
@@ -760,6 +777,39 @@ export class PhysicsController {
     return false;
   }
 
+  private hasUpcomingGap(segments: TrackSegment[], z: number): boolean {
+    const reach = Math.max(10.0, this.state.speed * 0.35);
+    const maxZ = z + reach;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (seg.mode !== 'rooftop' || !seg.hasGap) continue;
+      if (seg.gapStartOffset === undefined || !seg.gapLength || seg.gapLength <= 0) continue;
+      const gapStart = seg.startZ + seg.gapStartOffset;
+      if (gapStart >= z - 0.5 && gapStart <= maxZ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasNearbyOverheadBarrier(
+    obstacles: ObstacleEntity[],
+    lane: LaneIndex,
+    z: number,
+    maxZ?: number,
+  ): boolean {
+    const limitZ = maxZ ?? z + 6.4;
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      if (obs.destroyed || !obs.requiresSlide) continue;
+      if (obs.lane !== 'all' && obs.lane !== lane) continue;
+      if (obs.z >= z - 0.3 && obs.z <= limitZ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private stepRooftopActions(input: PhysicsStepInput, dt: number, events: PhysicsEvent[]): void {
     const s = this.state;
 
@@ -804,6 +854,7 @@ export class PhysicsController {
         s.distance,
         nearbyEnemy?.z,
       );
+      const gapAhead = s.coyoteTimer > 0 || this.hasUpcomingGap(input.segments, s.distance);
 
       s.isSliding = false;
       s.slideTimer = 0;
@@ -812,9 +863,11 @@ export class PhysicsController {
       s.isFastFalling = false;
       s.coyoteTimer = 0;
 
-      if (nearbyEnemy && !lowBarrierAhead && !isRampLaunch) {
+      if (nearbyEnemy && !lowBarrierAhead && !isRampLaunch && !gapAhead) {
+        const distToEnemy = Math.max(0, nearbyEnemy.z - s.distance);
+        const reachSec = (distToEnemy + 0.85) / Math.max(10, s.speed);
         s.isAttacking = true;
-        s.attackTimer = 0.48;
+        s.attackTimer = Math.min(0.65, Math.max(0.48, reachSec + 0.04));
         s.vy = 6.2;
         s.isFlipping = false;
         s.flipTimer = 0;
@@ -871,14 +924,23 @@ export class PhysicsController {
         }
       } else {
         const nearbyEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
+        const overheadAhead = nearbyEnemy
+          ? this.hasNearbyOverheadBarrier(input.obstacles, s.targetLane, s.distance, nearbyEnemy.z)
+          : false;
         const kickDur = Math.max(0.36, SLIDE_DURATION * 0.65);
         s.isSliding = true;
-        s.slideTimer = nearbyEnemy ? kickDur : SLIDE_DURATION;
-        s.height = SLIDE_HEIGHT;
         if (nearbyEnemy) {
+          const distToEnemy = Math.max(0, nearbyEnemy.z - s.distance);
+          const reachSec = (distToEnemy + 0.85) / Math.max(10, s.speed);
+          s.slideTimer = overheadAhead
+            ? SLIDE_DURATION
+            : Math.min(SLIDE_DURATION, Math.max(kickDur, reachSec));
           s.isAttacking = true;
-          s.attackTimer = 0.38;
+          s.attackTimer = Math.min(0.62, Math.max(0.38, reachSec + 0.04));
+        } else {
+          s.slideTimer = SLIDE_DURATION;
         }
+        s.height = SLIDE_HEIGHT;
         events.push({
           type: 'slide',
           x: s.x,
@@ -1130,7 +1192,7 @@ export class PhysicsController {
             s.flipTimer = 0;
           } else {
             s.y = Math.max(s.y, seg.deckY);
-            s.vy = prevMode === 'web_swing' ? Math.max(s.vy, 6) : 0;
+            s.vy = prevMode === 'web_swing' ? Math.min(Math.max(s.vy, 0), 2.0) : 0;
           }
           s.lastGroundY = seg.deckY;
         }

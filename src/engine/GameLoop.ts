@@ -760,6 +760,7 @@ export class GameLoop {
 
     if (this.bossBridge) {
       const res = this.bossBridge.handleFlurryTap();
+      this.cachedBossSnapshot = this.bossBridge.getSnapshot();
       if (res.hit) {
         const word = res.word ?? pickRandom(this.rng, FLURRY_WORDS);
         const pts = Math.round(250 * this.getTotalMultiplier());
@@ -1273,6 +1274,15 @@ export class GameLoop {
 
     const physAfter = this.physics.getState();
 
+    // Recover HP bar cleanly once a non-lethal stumble recovery window expires.
+    if (physBefore.stumbleTimer > 0 && physAfter.stumbleTimer === 0 && !physAfter.isKo) {
+      const member = this.squad[this.activeSquadIndex];
+      if (member && member.hp < member.maxHp) {
+        member.hp = member.maxHp;
+        this.hudDirty = true;
+      }
+    }
+
     // Passive distance score (pause passive scoring during tutorial).
     if (!this.tutorialActive) {
       const distDelta = Math.max(0, physAfter.distance - physBefore.distance);
@@ -1539,6 +1549,7 @@ export class GameLoop {
         // Miles Morales perk: Venom Buffer cushions the first stumble break cleanly!
         if (this.milesBufferAvailable) {
           this.milesBufferAvailable = false;
+          this.physics.clearStumble();
           this.pushPopup('VENOM BUFFER!', 'STUMBLE SAVED', 0.5, 0.36, '#ff4866', 'bonus', 820);
         } else {
           const member = this.squad[this.activeSquadIndex];
@@ -1685,7 +1696,8 @@ export class GameLoop {
         this.currentIssue.bossId &&
         !this.bossSpawnedForRun &&
         progress >= bossStart &&
-        (this.physics.getState().runMode === 'rooftop' || distance >= this.targetDistance)
+        ((this.physics.getState().runMode === 'rooftop' && !this.physics.getState().isAirborne) ||
+          distance >= this.targetDistance)
       ) {
         this.spawnBoss(this.currentIssue.bossId);
       }
@@ -1697,12 +1709,13 @@ export class GameLoop {
         this.completeIssueVictory();
       }
     } else {
-      const runMode = this.physics.getState().runMode;
+      const physState = this.physics.getState();
       if (
         this.score >= this.nextEndlessBossScore &&
         distance >= this.nextEndlessBossMinZ &&
         !this.cachedBossSnapshot &&
-        runMode === 'rooftop'
+        physState.runMode === 'rooftop' &&
+        !physState.isAirborne
       ) {
         const villain = this.endlessBossOrder[this.endlessBossIndex % this.endlessBossOrder.length];
         this.endlessBossIndex += 1;
@@ -1717,7 +1730,13 @@ export class GameLoop {
   }
 
   private clearTrackAheadForBoss(playerDist: number): void {
-    this.obstacles = this.obstacles.filter((o) => o.isProjectile || o.z <= playerDist + 5);
+    this.obstacles = this.obstacles.filter((o) => o.isProjectile || o.z < playerDist - 0.5);
+    this.pickups = this.pickups.filter((pk) => pk.collected || pk.z < playerDist - 0.5);
+
+    if (this.physics.getState().runMode !== 'rooftop') {
+      this.physics.setMode('rooftop');
+    }
+
     const activeSeg = this.segments.find((s) => s.startZ <= playerDist && s.endZ > playerDist);
     let currentElev = activeSeg ? activeSeg.deckY : this.physics.getState().lastGroundY;
     for (const seg of this.segments) {
@@ -1725,18 +1744,25 @@ export class GameLoop {
         continue;
       }
       if (seg.startZ <= playerDist && seg.endZ > playerDist) {
+        seg.mode = 'rooftop';
+        seg.environmentStyle = 'rooftop';
         seg.openLanes = undefined;
-        if (seg.environmentStyle === 'narrow_catwalk') {
-          seg.environmentStyle = 'rooftop';
-        }
+        seg.hasBlastDoor = false;
+        seg.hasTunnelExitPortal = false;
+        seg.hasOrangeTankRamp = false;
         if (
           seg.hasGap &&
           seg.gapStartOffset !== undefined &&
-          seg.startZ + seg.gapStartOffset > playerDist
+          seg.startZ + seg.gapStartOffset > playerDist - 2
         ) {
           seg.hasGap = false;
           seg.gapStartOffset = undefined;
           seg.gapLength = undefined;
+        }
+        const surfY = this.segmentYAt(seg, playerDist);
+        const phys = this.physics.getState();
+        if (phys.isAirborne && phys.y < surfY) {
+          this.physics.groundAt(surfY);
         }
         currentElev = seg.deckY;
         continue;
@@ -1753,6 +1779,7 @@ export class GameLoop {
         seg.hasOrangeTankRamp = false;
         seg.elevation = currentElev;
         seg.deckY = currentElev;
+        this.populateBossArenaSegment(seg);
       }
     }
     this.currentElevation = currentElev;
@@ -2722,6 +2749,22 @@ export class GameLoop {
       let hasGlassRunway = false;
       let openLanes: LaneIndex[] | undefined;
 
+      const comingFromSpecialMode = Boolean(prevSeg && prevSeg.mode !== 'rooftop');
+      const comingFromGap = Boolean(prevSeg && prevSeg.mode === 'rooftop' && prevSeg.hasGap);
+      let landingStartOffset = 0;
+      if (mode === 'rooftop') {
+        const speedAtStart = this.computeTargetSpeed(startZ);
+        if (prevSeg?.mode === 'web_swing') {
+          landingStartOffset = Math.max(15, Math.ceil(speedAtStart * 0.60 + 2));
+        } else if (prevSeg?.mode === 'wall_crawl') {
+          landingStartOffset = Math.max(12, Math.ceil(speedAtStart * 0.52 + 2));
+        } else if (prevSeg?.mode === 'free_fall') {
+          landingStartOffset = 9;
+        } else if (comingFromGap) {
+          landingStartOffset = Math.max(9, Math.ceil(speedAtStart * 0.63 - 8));
+        }
+      }
+
       if (bossArena) {
         this.inRooftopStretch = true;
         environmentStyle = 'rooftop';
@@ -2746,6 +2789,10 @@ export class GameLoop {
           if (picked === prevSeg?.environmentStyle) {
             picked = cycle[(this.rooftopEnvCycleIndex + phaseOffset) % cycle.length];
             this.rooftopEnvCycleIndex += 1;
+          }
+          if ((comingFromSpecialMode || comingFromGap) && picked === 'narrow_catwalk') {
+            this.rooftopEnvCycleIndex -= 1;
+            picked = 'rooftop';
           }
           environmentStyle = picked;
         } else {
@@ -2797,10 +2844,19 @@ export class GameLoop {
 
       const startElev = this.currentElevation;
       let endElev = startElev;
-      let segLength = length;
+      let segLength =
+        mode === 'rooftop' && landingStartOffset > 9
+          ? Math.max(length, landingStartOffset + 38)
+          : length;
       let makeShortRamp = false;
 
-      if (!bossArena && isStandardRooftop && this.nextSegmentIndex > 1) {
+      if (
+        !bossArena &&
+        isStandardRooftop &&
+        !comingFromSpecialMode &&
+        !comingFromGap &&
+        this.nextSegmentIndex > 1
+      ) {
         if (startElev > 0.1 && this.rng() < 0.45) {
           makeShortRamp = true;
           segLength = 24;
@@ -2819,6 +2875,8 @@ export class GameLoop {
         !bossArena &&
         isStandardRooftop &&
         !makeShortRamp &&
+        !comingFromSpecialMode &&
+        landingStartOffset <= 12 &&
         this.nextSegmentIndex > 1 &&
         this.rng() < 0.68;
       const gapLength = hasGap ? 7.5 + this.rng() * 3.3 : undefined;
@@ -2864,36 +2922,40 @@ export class GameLoop {
         this.activePortalDistance = seg.startZ;
       }
 
-      this.populateSegment(seg);
+      this.populateSegment(seg, landingStartOffset);
     }
   }
 
-  private populateSegment(seg: TrackSegment): void {
+  private populateBossArenaSegment(seg: TrackSegment): void {
+    const vialLane = pickRandom(this.rng, [-1, 0, 1] as const);
+    for (let z = seg.startZ + 8; z < seg.endZ - 8; z += 4.2) {
+      this.pickups.push(
+        this.createPickup('vial', vialLane, z, this.segmentYAt(seg, z) + 1.1, seg.id, 1),
+      );
+    }
+    if (!this.hasPowerUp('shield') && this.rng() < 0.45) {
+      const shieldLane = pickRandom(this.rng, [-1, 0, 1] as const);
+      const midZ = seg.startZ + seg.length * 0.5;
+      const shieldPickup = this.createPickup(
+        'shield',
+        shieldLane,
+        midZ,
+        this.segmentYAt(seg, midZ) + 1.25,
+        seg.id,
+        1,
+      );
+      shieldPickup.powerUpType = 'shield';
+      this.pickups.push(shieldPickup);
+    }
+  }
+
+  private populateSegment(seg: TrackSegment, landingStartOffset = 0): void {
     if (this.isBossFightActive()) {
-      const vialLane = pickRandom(this.rng, [-1, 0, 1] as const);
-      for (let z = seg.startZ + 8; z < seg.endZ - 8; z += 4.2) {
-        this.pickups.push(
-          this.createPickup('vial', vialLane, z, this.segmentYAt(seg, z) + 1.1, seg.id, 1),
-        );
-      }
-      if (!this.hasPowerUp('shield') && this.rng() < 0.45) {
-        const shieldLane = pickRandom(this.rng, [-1, 0, 1] as const);
-        const midZ = seg.startZ + seg.length * 0.5;
-        const shieldPickup = this.createPickup(
-          'shield',
-          shieldLane,
-          midZ,
-          this.segmentYAt(seg, midZ) + 1.25,
-          seg.id,
-          1,
-        );
-        shieldPickup.powerUpType = 'shield';
-        this.pickups.push(shieldPickup);
-      }
+      this.populateBossArenaSegment(seg);
       return;
     }
     if (seg.mode === 'rooftop') {
-      this.populateRooftopSegment(seg);
+      this.populateRooftopSegment(seg, landingStartOffset);
     } else if (seg.mode === 'web_swing') {
       this.populateWebSwingSegment(seg);
     } else if (seg.mode === 'wall_crawl') {
@@ -3003,7 +3065,7 @@ export class GameLoop {
     }
   }
 
-  private populateRooftopSegment(seg: TrackSegment): void {
+  private populateRooftopSegment(seg: TrackSegment, landingStartOffset = 0): void {
     if (seg.environmentStyle === 'narrow_catwalk') {
       this.populateNarrowCatwalkSegment(seg);
       return;
@@ -3014,8 +3076,9 @@ export class GameLoop {
     if (seg.environmentStyle === 'indoor_tunnel') {
       const density = this.getEffectiveDensity(seg.startZ);
       const rowSpacing = Math.max(9.6, 16.0 - density * 4.2);
+      const tunnelStartOffset = Math.max(9, landingStartOffset);
       let spawnedTunnelIso = false;
-      for (let z = seg.startZ + 9; z < seg.endZ - 8; z += rowSpacing) {
+      for (let z = seg.startZ + tunnelStartOffset; z < seg.endZ - 8; z += rowSpacing) {
         this.rowCounter += 1;
         const surfaceY = this.segmentYAt(seg, z);
         const roll = this.rng();
@@ -3131,7 +3194,8 @@ export class GameLoop {
     // 2. Iconic obstacle rows before any gap (scaled runway clearance ahead of gaps).
     const segDensity = this.getEffectiveDensity(seg.startZ);
     const rowSpacing = Math.max(9.4, 16.8 - segDensity * 5.2);
-    const startOffset = seg.environmentStyle === 'elevated_overpass' ? 20 : 9;
+    const baseOffset = seg.environmentStyle === 'elevated_overpass' ? 20 : 9;
+    const startOffset = Math.max(baseOffset, landingStartOffset);
     const gapClearance = Math.max(7.5, this.computeTargetSpeed(seg.startZ) * 0.36);
     const rowLimitZ = Math.min(seg.endZ - 8, gapStartZ - gapClearance);
     const puInterval = segDensity >= 1.1 ? 5 : 4;
@@ -3301,11 +3365,15 @@ export class GameLoop {
     const density = this.getEffectiveDensity(seg.startZ);
     const droneChance = clamp(0.24 + (density - 0.75) * 0.28, 0.24, 0.44);
     const ringCount = Math.max(3, Math.floor((seg.length - 16) / 18));
+    const rings: Array<{ z: number; lane: LaneIndex; ringY: number }> = [];
+
     for (let i = 0; i < ringCount; i++) {
       const z = seg.startZ + 12 + i * 18;
       if (z >= seg.endZ - 6) break;
       const lane = pickRandom(this.rng, [-1, 0, 1] as const);
       const ringY = i % 2 === 0 ? 5.2 + this.rng() * 0.8 : 3.8 + this.rng() * 0.9;
+      rings.push({ z, lane, ringY });
+
       const ring = this.createPickup('golden_ring', lane, z, ringY, seg.id, 1);
       ring.ringRadius = 2.65;
       this.pickups.push(ring);
@@ -3319,17 +3387,30 @@ export class GameLoop {
       if (i % 2 === 0 && !this.tutorialActive) {
         this.pickups.push(this.createPickup('iso_vial', lane, z + 2.0, ringY + 0.2, seg.id, 1));
       }
+    }
 
-      // Fair offset hover drones scaling smoothly with difficulty, strictly away from ring lane & altitude.
-      if (!this.tutorialActive && this.rng() < droneChance) {
-        const droneZ = z + 18 + Math.floor(this.rng() * 5);
-        if (droneZ < seg.endZ - 5) {
-          const offsetLanes = ([-1, 0, 1] as const).filter((l) => l !== lane);
-          const hazardLane = pickRandom(this.rng, offsetLanes);
-          const drone = this.createObstacle('drone_hover', hazardLane, droneZ, 0, seg.id);
-          drone.y = ringY > 5.0 ? 3.2 : 6.1;
-          this.obstacles.push(drone);
+    // Place offset hover drones strictly midway between rings, avoiding both neighboring ring lanes & altitudes.
+    if (!this.tutorialActive) {
+      for (let i = 0; i < rings.length; i++) {
+        if (this.rng() >= droneChance) continue;
+        const curr = rings[i];
+        const next = i + 1 < rings.length ? rings[i + 1] : undefined;
+        const droneZ = next ? (curr.z + next.z) * 0.5 : curr.z + 9;
+        if (droneZ >= seg.endZ - 8 || !rings.every((r) => Math.abs(droneZ - r.z) >= 6)) {
+          continue;
         }
+        const safeBothLanes = ([-1, 0, 1] as const).filter(
+          (l) => l !== curr.lane && (next ? l !== next.lane : true),
+        );
+        const offsetLanes =
+          safeBothLanes.length > 0
+            ? safeBothLanes
+            : ([-1, 0, 1] as const).filter((l) => l !== curr.lane);
+        const hazardLane = pickRandom(this.rng, offsetLanes);
+        const midRingY = next ? (curr.ringY + next.ringY) * 0.5 : curr.ringY;
+        const drone = this.createObstacle('drone_hover', hazardLane, droneZ, 0, seg.id);
+        drone.y = midRingY >= 4.7 ? 2.9 : 6.2;
+        this.obstacles.push(drone);
       }
     }
   }

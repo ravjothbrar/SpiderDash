@@ -123,8 +123,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       type: 'vial_magnet',
       label: 'Bangle Pull',
       description: 'Wider natural Vial pull radius during rooftop runs and web swings.',
-      value: 2.2,
-      perLevel: 0.28,
+      value: 3.6,
+      perLevel: 0.35,
     },
     unlock: {
       method: 'vials',
