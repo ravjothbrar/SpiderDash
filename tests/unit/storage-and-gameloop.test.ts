@@ -913,4 +913,108 @@ describe('GameLoop', () => {
     }
     loop.destroy();
   });
+
+  it('keeps Issue #4 (The Spot) wall-crawl grounded, catwalk jumpable, and boss arena open across 3 lanes', () => {
+    const loop = new GameLoop({
+      save: unlockAllSandbox(createDefaultSave(), true),
+      persistSave: false,
+      installDebugHooks: false,
+    });
+    const dbg = loop.getDebugHooks();
+
+    // 1) Catwalk SEG 4: verify trooper-to-barrier spacing & pre-landing jump clears barrier_low cleanly.
+    loop.startStoryIssue(4);
+    dbg.setInvulnerable(true);
+    while (loop.getPhysicsState().distance < 162) {
+      loop.step(1 / 60);
+    }
+    const catwalkWorld = dbg.getWorld();
+    const catwalkSeg = catwalkWorld.segments.find(
+      (s) => s.environmentStyle === 'narrow_catwalk' && s.startZ <= 165 && s.endZ >= 165,
+    );
+    expect(catwalkSeg).toBeDefined();
+    const catwalkObs = catwalkWorld.obstacles
+      .filter((o) => o.z >= catwalkSeg!.startZ && o.z < catwalkSeg!.endZ)
+      .sort((a, b) => a.z - b.z);
+    const firstTrooper = catwalkObs.find((o) => o.kind === 'block_full');
+    const nextLowBarrier = firstTrooper
+      ? catwalkObs.find((o) => o.kind === 'barrier_low' && o.z > firstTrooper.z)
+      : undefined;
+    expect(firstTrooper).toBeDefined();
+    expect(nextLowBarrier).toBeDefined();
+    expect(nextLowBarrier!.z - firstTrooper!.z).toBeGreaterThanOrEqual(13.0);
+
+    // Punch first trooper and jump ahead of barrier_low (13.99m spacing makes the combo cleanly playable).
+    dbg.setInvulnerable(false);
+    let punchedTrooper = false;
+    let jumpedBarrier = false;
+    while (loop.getPhysicsState().distance < nextLowBarrier!.z + 6) {
+      const p = loop.getPhysicsState();
+      if (!punchedTrooper && p.distance >= firstTrooper!.z - 4.0) {
+        punchedTrooper = true;
+        dbg.sendInput('jump');
+      } else if (punchedTrooper && !jumpedBarrier && p.distance >= nextLowBarrier!.z - 6.0) {
+        jumpedBarrier = true;
+        dbg.sendInput('jump');
+      }
+      loop.step(1 / 60);
+      if (loop.getHudSnapshot().screen === 'gameover') break;
+    }
+    expect(punchedTrooper).toBe(true);
+    expect(jumpedBarrier).toBe(true);
+    expect(loop.getHudSnapshot().screen).toBe('playing');
+
+    // 2) Wall-crawl SEG 8..11: entering from elevated SEG 7 (deckY=2.2) grounds playerY to 0 and collects vials.
+    loop.startStoryIssue(4);
+    dbg.setInvulnerable(true);
+    while (loop.getPhysicsState().distance < 342) {
+      loop.step(1 / 60);
+    }
+    let sawWallCrawl = false;
+    let vialsBeforeCrawl = 0;
+    let maxWallY = 0;
+    let sawSpotIntro = false;
+    for (let step = 0; step < 3600; step++) {
+      const p = loop.getPhysicsState();
+      const w = dbg.getWorld();
+      if (p.runMode === 'wall_crawl') {
+        if (!sawWallCrawl) {
+          sawWallCrawl = true;
+          vialsBeforeCrawl = loop.getHudSnapshot().vials;
+        }
+        maxWallY = Math.max(maxWallY, p.y);
+        const aheadVial = w.pickups.find(
+          (pk) => !pk.collected && pk.kind === 'vial' && pk.z > p.distance && pk.z < p.distance + 18,
+        );
+        if (aheadVial) {
+          if (aheadVial.lane < p.targetLane) dbg.sendInput('left');
+          else if (aheadVial.lane > p.targetLane) dbg.sendInput('right');
+        }
+      }
+      loop.step(1 / 60);
+      if (loop.getHudSnapshot().screen === 'boss_intro') {
+        sawSpotIntro = true;
+        break;
+      }
+    }
+    expect(sawWallCrawl).toBe(true);
+    expect(maxWallY).toBe(0);
+    expect(loop.getHudSnapshot().vials).toBeGreaterThan(vialsBeforeCrawl);
+
+    // 3) Spot boss fight must trigger on rooftop with all 3 lanes open and flat continuous elevation.
+    expect(sawSpotIntro).toBe(true);
+    const bossWorld = dbg.getWorld();
+    expect(bossWorld.mode).toBe('rooftop');
+    const arenaSegs = bossWorld.segments.filter((s) => s.endZ > bossWorld.distance);
+    expect(arenaSegs.length).toBeGreaterThan(0);
+    const baseDeckY = arenaSegs[0].deckY;
+    for (const seg of arenaSegs) {
+      expect(seg.mode).toBe('rooftop');
+      expect(seg.environmentStyle).toBe('rooftop');
+      expect(seg.openLanes).toBeUndefined();
+      expect(seg.deckY).toBe(baseDeckY);
+    }
+
+    loop.destroy();
+  });
 });

@@ -20,7 +20,7 @@ import {
   type PhysicsEvent,
   type PhysicsStepInput,
 } from '../../src/engine/PhysicsController';
-import type { ObstacleEntity, TrackSegment } from '../../src/types/game';
+import type { ObstacleEntity, PickupEntity, TrackSegment } from '../../src/types/game';
 
 function makeSegment(overrides: Partial<TrackSegment> = {}): TrackSegment {
   const startZ = overrides.startZ ?? 0;
@@ -935,5 +935,149 @@ describe('PhysicsController', () => {
     );
     expect(slideEvts.some((e) => e.type === 'ko')).toBe(false);
     expect(slidePhys.getState().isKo).toBe(false);
+  });
+
+  it('grounds wall_crawl from elevated rooftops or web_swing so vials are collected and obstacles collide', () => {
+    const elevatedRoof = makeSegment({ id: 30, startZ: 0, length: 20, endZ: 20, mode: 'rooftop', deckY: 2.2 });
+    const wallSeg = makeSegment({ id: 31, startZ: 20, length: 80, endZ: 100, mode: 'wall_crawl', deckY: 0 });
+    const vial: PickupEntity = {
+      id: 3001,
+      kind: 'vial',
+      lane: 0,
+      z: 24,
+      y: 1.0,
+      value: 1,
+      collected: false,
+      segmentId: 31,
+    };
+    const vent = makeObstacle({
+      id: 3002,
+      kind: 'vent_steam',
+      lane: 0,
+      z: 30,
+      y: 0,
+      height: 1.35,
+      depth: 1.2,
+      requiresJump: true,
+    });
+
+    const phys = new PhysicsController();
+    phys.setPosition(19.8, 0, 2.2);
+    let sawVial = false;
+    let sawKo = false;
+    for (let i = 0; i < 60 && !phys.getState().isKo; i++) {
+      const evts = phys.step(
+        stepInput({ segments: [elevatedRoof, wallSeg], obstacles: [vent], pickups: [vial], targetSpeed: 18 }),
+      );
+      if (phys.getState().runMode === 'wall_crawl') {
+        expect(phys.getState().y).toBe(0);
+        expect(phys.getState().lastGroundY).toBe(0);
+      }
+      if (evts.some((e) => e.type === 'vial_pickup')) sawVial = true;
+      if (evts.some((e) => e.type === 'ko')) sawKo = true;
+    }
+    expect(vial.collected).toBe(true);
+    expect(sawVial).toBe(true);
+    expect(sawKo).toBe(true);
+
+    // Entering wall_crawl directly from web_swing (y=5.0) also grounds cleanly and hits ac_unit.
+    const swingSeg = makeSegment({ id: 32, startZ: 0, length: 20, endZ: 20, mode: 'web_swing', deckY: 0 });
+    const ac = makeObstacle({
+      id: 3003,
+      kind: 'ac_unit',
+      lane: 0,
+      z: 25,
+      y: 0,
+      height: 2.65,
+      depth: 0.85,
+    });
+    const swingPhys = new PhysicsController();
+    swingPhys.setMode('web_swing');
+    swingPhys.setPosition(19.8, 0, 5.0);
+    let swingWallKo = false;
+    for (let i = 0; i < 40 && !swingPhys.getState().isKo; i++) {
+      const evts = swingPhys.step(
+        stepInput({ segments: [swingSeg, wallSeg], obstacles: [ac], targetSpeed: 18, holdActive: false }),
+      );
+      if (swingPhys.getState().runMode === 'wall_crawl') {
+        expect(swingPhys.getState().y).toBe(0);
+        expect(swingPhys.getState().lastGroundY).toBe(0);
+      }
+      if (evts.some((e) => e.type === 'ko')) swingWallKo = true;
+    }
+    expect(swingWallKo).toBe(true);
+  });
+
+  it('buffers pre-landing jumps, prioritizes low barriers over enemies, and lands grounded from free_fall', () => {
+    const seg = makeSegment({ id: 33, startZ: 0, length: 160, endZ: 160, mode: 'rooftop', deckY: 0 });
+
+    // 1) Pre-landing jump buffer fires full jump automatically upon touchdown.
+    const bufPhys = new PhysicsController();
+    bufPhys.step(stepInput({ jump: true, segments: [seg], targetSpeed: 18 }));
+    let buffered = false;
+    let landedOnce = false;
+    let secondJumpVy = 0;
+    for (let i = 0; i < 80; i++) {
+      const s = bufPhys.getState();
+      const triggerBuf = !buffered && s.isAirborne && s.vy < 0 && s.y < 1.1;
+      if (triggerBuf) buffered = true;
+      const evts = bufPhys.step(stepInput({ jump: triggerBuf, segments: [seg], targetSpeed: 18 }));
+      if (buffered && evts.some((e) => e.type === 'jump')) {
+        secondJumpVy = bufPhys.getState().vy;
+        landedOnce = true;
+        break;
+      }
+    }
+    expect(buffered).toBe(true);
+    expect(landedOnce).toBe(true);
+    expect(secondJumpVy).toBeGreaterThan(12);
+
+    // 2) Pressing jump 5.0m ahead of barrier_low with a block_full behind it does a FULL jump, not a low hop.
+    const lowBar = makeObstacle({
+      id: 3301,
+      kind: 'barrier_low',
+      lane: 0,
+      z: 5.0,
+      y: 0,
+      width: 1.78,
+      height: 0.96,
+      depth: 0.22,
+      requiresJump: true,
+    });
+    const trooperBehind = makeObstacle({
+      id: 3302,
+      kind: 'block_full',
+      lane: 0,
+      z: 8.0,
+      y: 0,
+      width: 1.05,
+      height: 1.75,
+      depth: 0.4,
+      isSlideKickable: true,
+    });
+    const prioPhys = new PhysicsController();
+    const prioEvts = prioPhys.step(
+      stepInput({ jump: true, segments: [seg], obstacles: [lowBar, trooperBehind], targetSpeed: 18 }),
+    );
+    expect(prioEvts.some((e) => e.type === 'jump')).toBe(true);
+    expect(prioPhys.getState().vy).toBeGreaterThan(12);
+    for (let i = 0; i < 35; i++) {
+      prioPhys.step(stepInput({ segments: [seg], obstacles: [lowBar, trooperBehind], targetSpeed: 18 }));
+    }
+    expect(prioPhys.getState().isKo).toBe(false);
+
+    // 3) Transitioning free_fall -> rooftop lands grounded so frame-1 jump succeeds immediately.
+    const fallSeg = makeSegment({ id: 34, startZ: 0, length: 20, endZ: 20, mode: 'free_fall', deckY: 0 });
+    const roofSeg = makeSegment({ id: 35, startZ: 20, length: 80, endZ: 100, mode: 'rooftop', elevation: 1.5, deckY: 1.5 });
+    const fallPhys = new PhysicsController();
+    fallPhys.setMode('free_fall');
+    fallPhys.setPosition(19.8, 0, 0.4);
+    fallPhys.step(stepInput({ segments: [fallSeg, roofSeg], targetSpeed: 18 }));
+    expect(fallPhys.getState().runMode).toBe('rooftop');
+    expect(fallPhys.getState().isAirborne).toBe(false);
+    expect(fallPhys.getState().y).toBe(1.5);
+    const frame1Jump = fallPhys.step(stepInput({ jump: true, segments: [fallSeg, roofSeg], targetSpeed: 18 }));
+    expect(frame1Jump.some((e) => e.type === 'jump')).toBe(true);
+    expect(fallPhys.getState().vy).toBeGreaterThan(12);
   });
 });

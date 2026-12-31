@@ -43,6 +43,7 @@ export const SWING_DEATH_FLOOR_Y = 0.35;
 
 /** Forgiveness windows. */
 export const COYOTE_TIME = 0.1;
+export const JUMP_BUFFER_TIME = 0.16;
 export const LEDGE_MANTLE_FORGIVENESS = 0.45;
 export const STUMBLE_WINDOW_SEC = 3.5;
 export const STUMBLE_DIP_DURATION = 0.52;
@@ -176,6 +177,7 @@ export interface PhysicsState {
   swingLastPeakBonus: boolean;
   swingUnattachedTimer: number;
   coyoteTimer: number;
+  jumpBufferTimer: number;
   stumbleTimer: number;
   stumbleDipTimer: number;
   internalInvulnTimer: number;
@@ -290,6 +292,7 @@ export class PhysicsController {
       swingLastPeakBonus: false,
       swingUnattachedTimer: 0,
       coyoteTimer: 0,
+      jumpBufferTimer: 0,
       stumbleTimer: 0,
       stumbleDipTimer: 0,
       internalInvulnTimer: 0,
@@ -345,11 +348,16 @@ export class PhysicsController {
     this.state.modeEntryTimer = 2.2;
     this.state.modeEntryDuration = 2.2;
     this.state.swingUnattachedTimer = 0;
+    if (mode !== 'rooftop') {
+      this.state.jumpBufferTimer = 0;
+    }
     if (mode !== 'web_swing') {
       this.state.isSwinging = false;
       this.state.swingAutoReleaseLock = false;
     }
     if (mode === 'wall_crawl') {
+      this.state.y = 0;
+      this.state.lastGroundY = 0;
       this.state.isAirborne = false;
       this.state.isSliding = false;
       this.state.slideTimer = 0;
@@ -408,6 +416,7 @@ export class PhysicsController {
     this.state.isFlipping = false;
     this.state.flipTimer = 0;
     this.state.swingAutoReleaseLock = false;
+    this.state.jumpBufferTimer = 0;
     this.state.vy = 0;
     if (this.state.runMode === 'rooftop' && this.state.y < this.state.lastGroundY) {
       this.state.y = this.state.lastGroundY;
@@ -536,6 +545,9 @@ export class PhysicsController {
     }
     if (s.coyoteTimer > 0) {
       s.coyoteTimer = Math.max(0, s.coyoteTimer - dt);
+    }
+    if (s.jumpBufferTimer > 0) {
+      s.jumpBufferTimer = Math.max(0, s.jumpBufferTimer - dt);
     }
 
     // 2. Determine forward speed with subtle swing/stumble/mode/ease-in modifiers
@@ -733,12 +745,15 @@ export class PhysicsController {
     obstacles: ObstacleEntity[],
     lane: LaneIndex,
     z: number,
+    maxZ?: number,
   ): boolean {
+    const reach = Math.max(6.4, this.state.speed * 0.36);
+    const limitZ = maxZ !== undefined ? Math.min(z + reach, maxZ) : z + reach;
     for (let i = 0; i < obstacles.length; i++) {
       const obs = obstacles[i];
       if (obs.destroyed || !obs.requiresJump) continue;
       if (obs.lane !== 'all' && obs.lane !== lane) continue;
-      if (obs.z >= z - 0.3 && obs.z <= z + 3.8) {
+      if (obs.z >= z - 0.3 && obs.z <= limitZ) {
         return true;
       }
     }
@@ -757,7 +772,8 @@ export class PhysicsController {
       }
     }
 
-    // Also allow swiping up while already airborne right before a kickable enemy to punch through!
+    // Also allow swiping up while already airborne right before a kickable enemy to punch through;
+    // otherwise buffer the jump so pre-landing taps fire immediately upon touchdown!
     if (input.jump && s.isAirborne && s.coyoteTimer <= 0) {
       const airEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
       if (airEnemy) {
@@ -771,14 +787,23 @@ export class PhysicsController {
           lane: s.lane,
           clipHint: 'attack',
         });
+      } else {
+        s.jumpBufferTimer = JUMP_BUFFER_TIME;
       }
     }
 
     // Jump or short jumping-punch when swiping up near a kickable enemy.
-    if (input.jump && (!s.isAirborne || s.coyoteTimer > 0)) {
+    const wantJumpNow = input.jump || s.jumpBufferTimer > 0;
+    if (wantJumpNow && (!s.isAirborne || s.coyoteTimer > 0)) {
+      s.jumpBufferTimer = 0;
       const isRampLaunch = this.lastRampSlope > 0.04;
       const nearbyEnemy = this.findNearbyKickableEnemy(input.obstacles, s.targetLane, s.distance);
-      const lowBarrierAhead = this.hasNearbyLowBarrier(input.obstacles, s.targetLane, s.distance);
+      const lowBarrierAhead = this.hasNearbyLowBarrier(
+        input.obstacles,
+        s.targetLane,
+        s.distance,
+        nearbyEnemy?.z,
+      );
 
       s.isSliding = false;
       s.slideTimer = 0;
@@ -829,6 +854,7 @@ export class PhysicsController {
     // Slide / Fast-Fall Slam (or shortened kick when swiping down near an enemy).
     if (input.slide) {
       if (s.isAirborne) {
+        s.jumpBufferTimer = 0;
         if (!s.isFastFalling) {
           s.isFastFalling = true;
           s.isFlipping = false;
@@ -1011,8 +1037,15 @@ export class PhysicsController {
     }
   }
 
-  private stepWallCrawl(_input: PhysicsStepInput, _dt: number): void {
+  private stepWallCrawl(input: PhysicsStepInput, _dt: number): void {
     const s = this.state;
+    const sample = this.sampleSurface(s.distance, input.segments);
+    const wallY =
+      sample.segment && Number.isFinite(sample.surfaceY) && sample.surfaceY > -100
+        ? sample.surfaceY
+        : 0;
+    s.y = wallY;
+    s.lastGroundY = wallY;
     s.isAirborne = false;
     s.isSwinging = false;
     s.isFastFalling = false;
@@ -1082,10 +1115,24 @@ export class PhysicsController {
         if (modeEvt) {
           events.push(modeEvt);
         }
-        if (desiredMode === 'rooftop' && prevMode !== 'wall_crawl') {
-          s.y = Math.max(s.y, seg.deckY);
+        if (desiredMode === 'wall_crawl') {
+          s.y = seg.deckY;
           s.lastGroundY = seg.deckY;
-          s.vy = prevMode === 'web_swing' ? Math.max(s.vy, 6) : 0;
+          s.vy = 0;
+          s.isAirborne = false;
+        }
+        if (desiredMode === 'rooftop' && prevMode !== 'wall_crawl') {
+          if (prevMode === 'free_fall') {
+            s.y = seg.deckY;
+            s.vy = 0;
+            s.isAirborne = false;
+            s.isFlipping = false;
+            s.flipTimer = 0;
+          } else {
+            s.y = Math.max(s.y, seg.deckY);
+            s.vy = prevMode === 'web_swing' ? Math.max(s.vy, 6) : 0;
+          }
+          s.lastGroundY = seg.deckY;
         }
       }
     } else if (input.modeOverride && input.modeOverride !== s.runMode) {

@@ -1681,7 +1681,12 @@ export class GameLoop {
       const progress = this.targetDistance > 0 ? distance / this.targetDistance : 0;
       const lastPiece = this.currentIssue.setPieces[this.currentIssue.setPieces.length - 1];
       const bossStart = lastPiece ? clamp(lastPiece.startProgress, 0.72, 0.85) : 0.8;
-      if (this.currentIssue.bossId && !this.bossSpawnedForRun && progress >= bossStart) {
+      if (
+        this.currentIssue.bossId &&
+        !this.bossSpawnedForRun &&
+        progress >= bossStart &&
+        (this.physics.getState().runMode === 'rooftop' || distance >= this.targetDistance)
+      ) {
         this.spawnBoss(this.currentIssue.bossId);
       }
       if (distance >= this.targetDistance) {
@@ -1713,13 +1718,30 @@ export class GameLoop {
 
   private clearTrackAheadForBoss(playerDist: number): void {
     this.obstacles = this.obstacles.filter((o) => o.isProjectile || o.z <= playerDist + 5);
-    let currentElev = this.currentElevation;
+    const activeSeg = this.segments.find((s) => s.startZ <= playerDist && s.endZ > playerDist);
+    let currentElev = activeSeg ? activeSeg.deckY : this.physics.getState().lastGroundY;
     for (const seg of this.segments) {
-      if (seg.endZ <= playerDist + 4) {
+      if (seg.endZ <= playerDist) {
+        continue;
+      }
+      if (seg.startZ <= playerDist && seg.endZ > playerDist) {
+        seg.openLanes = undefined;
+        if (seg.environmentStyle === 'narrow_catwalk') {
+          seg.environmentStyle = 'rooftop';
+        }
+        if (
+          seg.hasGap &&
+          seg.gapStartOffset !== undefined &&
+          seg.startZ + seg.gapStartOffset > playerDist
+        ) {
+          seg.hasGap = false;
+          seg.gapStartOffset = undefined;
+          seg.gapLength = undefined;
+        }
         currentElev = seg.deckY;
         continue;
       }
-      if (seg.startZ > playerDist + 4) {
+      if (seg.startZ > playerDist) {
         seg.mode = 'rooftop';
         seg.environmentStyle = 'rooftop';
         seg.hasGap = false;
@@ -2523,14 +2545,24 @@ export class GameLoop {
 
   private buildInputContext() {
     const p = this.physics.getState();
-    const hasAttackableInRange = this.obstacles.some(
+    const hasLowBarrierInRange = this.obstacles.some(
       (obs) =>
         !obs.destroyed &&
-        (obs.requiresAttack || obs.kind === 'drone_hover' || obs.kind === 'turret_red') &&
-        obs.z >= p.distance &&
+        obs.requiresJump &&
+        obs.z >= p.distance - 0.3 &&
         obs.z <= p.distance + 6.5 &&
         (obs.lane === 'all' || obs.lane === p.lane),
     );
+    const hasAttackableInRange =
+      !hasLowBarrierInRange &&
+      this.obstacles.some(
+        (obs) =>
+          !obs.destroyed &&
+          (obs.requiresAttack || obs.kind === 'drone_hover' || obs.kind === 'turret_red') &&
+          obs.z >= p.distance &&
+          obs.z <= p.distance + 6.5 &&
+          (obs.lane === 'all' || obs.lane === p.lane),
+      );
     return {
       screen: this.screen,
       runMode: p.runMode,
@@ -2956,6 +2988,7 @@ export class GameLoop {
         for (let v = 1; v <= 2; v++) {
           this.pickups.push(this.createPickup('vial', activeLane, z - v * 2.6, surfaceY + 0.9, seg.id, 1));
         }
+        z += Math.max(0, this.computeTargetSpeed(z) * 0.72 - rowSpacing);
       }
 
       if (!spawnedIso && idx === 1) {
